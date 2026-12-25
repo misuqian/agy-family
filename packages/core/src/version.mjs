@@ -1,5 +1,5 @@
 // Single source of truth for runtime version & recent client versions across
-// CLI, hooks, core, Node server, and Cloudflare Workers.
+// CLI, core, Node server, and Cloudflare Workers.
 // IMPORTANT: Keep free of `node:*` imports so Cloudflare Workers (without `nodejs_compat`) can bundle it directly.
 
 export const AGY_FAMILY_VERSION = '0.7.24';

@@ -708,7 +708,7 @@ function syncRulesControlsUi() {
     document.getElementById(id)?.addEventListener('change', markRulesDirty);
   });
 
-  ['setBoardTitle', 'setSyncInterval', 'setAutoLockRequireFullSync', 'setWarnPct', 'setOfflineHrs', 'setTimezone', 'setViewKey', 'setMinClientVer'].forEach((id) => {
+  ['setBoardTitle', 'setFamilyStartAt', 'setSyncInterval', 'setAutoLockRequireFullSync', 'setWarnPct', 'setOfflineHrs', 'setTimezone', 'setViewKey', 'setMinClientVer'].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('input', markRulesDirty);
@@ -1474,6 +1474,11 @@ document.getElementById('createMemberBtn').addEventListener('click', async () =>
   }
   const quotaPct = rawQuota === '' ? null : Number(rawQuota);
   const rawEmail = (document.getElementById('newMemberEmail')?.value || '').trim();
+  if (!rawEmail) {
+    if (errEl) errEl.textContent = lang === 'zh' ? '必须填写家庭组 Google 邮箱。' : 'Family Google email is required.';
+    document.getElementById('newMemberEmail')?.focus();
+    return;
+  }
   const usageSinceNow = Boolean(document.getElementById('newMemberUsageSinceNow')?.checked);
   await withBtnLoading(btn, async () => {
     try {
@@ -1484,7 +1489,7 @@ document.getElementById('createMemberBtn').addEventListener('click', async () =>
           role: document.getElementById('newMemberRole').value,
           color: document.getElementById('newMemberColor').value,
           quotaPct,
-          ...(rawEmail ? { email: rawEmail } : {}),
+          email: rawEmail,
           ...(usageSinceNow ? { usageSince: 'now' } : {}),
         }),
       });

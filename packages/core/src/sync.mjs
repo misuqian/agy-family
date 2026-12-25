@@ -11,6 +11,7 @@ import {
   detectLocalActiveAccountHash,
   normalizeSha256Hex,
 } from './account.mjs';
+import { attributeTimestamp } from './account-windows.mjs';
 import { normalizeBaseUrl } from './invite.mjs';
 import { extractLocalSubscriptionQuota, readMasterConfig } from './quota.mjs';
 import { scanLocalUsage } from './scanner.mjs';
@@ -25,7 +26,7 @@ export function deriveAnonymousDeviceId(seed) {
 }
 
 // Shared per-machine anonymous device ID (~/.config/agy-family/device-id) so repeated CLI
-// invocations and Stop hooks on the same computer stay strictly idempotent.
+// repeated invocations on the same computer stay strictly idempotent.
 export function getOrCreateSharedDeviceId({ home = homedir(), fallbackId = '', persist = true } = {}) {
   const filePath = join(home, '.config', 'agy-family', 'device-id');
   try {
@@ -154,10 +155,10 @@ export async function buildSyncPayload({
   forcePersonalQuota = false,
   personalQuotaFetch = null,
   personalQuotaTimeoutMs = undefined,
-  readKeyring = undefined,
-  freshSystemCredential = false,
   persistCache = true,
   multiGroup = undefined,
+  accountWindows = null,
+  familyStartAt = 0,
 } = {}) {
   const hasExplicitNow = now !== undefined;
   const startNow = hasExplicitNow ? now : Date.now();
@@ -175,28 +176,8 @@ export async function buildSyncPayload({
       // Fall back to single-group attribution if client.json is unreadable.
     }
   }
-  // Normal scans consume verified snapshots only. Legacy embedders can supply
-  // their own transport explicitly; never initiate an OAuth exchange from a hook.
-  if (refreshPersonalQuota !== false && typeof personalQuotaFetch === 'function') {
-    try {
-      const { syncPersonalAccountQuota } = await import('./cloud-quota.mjs');
-      const mCfg = !expectedEmailHash ? readMasterConfig({ home }) : null;
-      const quotaExpectedHash = normalizeSha256Hex(expectedEmailHash || mCfg?.emailHash || '');
-      await syncPersonalAccountQuota({
-        home,
-        stateDir,
-        expectedEmailHash: quotaExpectedHash,
-        now: startNow,
-        force: forcePersonalQuota === true,
-        fetchFn: personalQuotaFetch || undefined,
-        env: personalQuotaFetch ? {} : undefined,
-        ...(personalQuotaTimeoutMs !== undefined ? { timeoutMs: personalQuotaTimeoutMs } : {}),
-        ...(readKeyring !== undefined ? { readKeyring } : {}),
-      });
-    } catch {
-      // Usage sync must still proceed when the personal quota read fails.
-    }
-  }
+  // Usage sync only reads local SQLite. AGY quota is refreshed by the explicit
+  // `agy usage` command boundary and is never fetched from a token or API here.
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const scan = await scanLocalUsage({
     home,
@@ -213,7 +194,16 @@ export async function buildSyncPayload({
     usageSince !== null && usageSince !== undefined && Number.isFinite(Number(usageSince)) && Number(usageSince) > 0
       ? toHourBucketMs(Number(usageSince))
       : null;
-  const allBuckets = aggregateHourlyBuckets(scan.entries, { sinceMs, now: startNow, preserveSurface: true });
+  const accountState = accountWindows;
+  familyStartAt = Number(familyStartAt) > 0 ? Number(familyStartAt) : 0;
+  const accountDecisions = new Map();
+  const filteredEntries = scan.entries.filter((entry) => {
+    if (!normalizeSha256Hex(expectedEmailHash) || (!familyStartAt && !accountState)) return true;
+    const decision = attributeTimestamp(entry.ts, { state: accountState, expectedEmailHash, familyStartAt });
+    accountDecisions.set(entry, decision);
+    return decision.decision === 'member' || decision.decision === 'unbound';
+  });
+  const allBuckets = aggregateHourlyBuckets(filteredEntries, { sinceMs, now: startNow, preserveSurface: true });
 
   const detected =
     activeEmailHash !== null && activeEmailHash !== undefined
@@ -235,8 +225,6 @@ export async function buildSyncPayload({
           ideStateDbPath,
           sqlJsModule,
           ...(hasExplicitNow ? { now } : {}),
-          ...(readKeyring !== undefined ? { readSystemCredential: readKeyring } : {}),
-          freshSystemCredential,
           persistCache,
         });
   const postScanNow = hasExplicitNow ? now : Math.max(startNow, Date.now());
@@ -374,6 +362,24 @@ export async function buildSyncPayload({
       emailHash: effectiveReportedHash,
       source: primarySource,
       status: effectiveStatus,
+      ...(familyStartAt ? { familyStartAt } : {}),
+      ...(accountState ? (() => {
+        let estimatedBuckets = 0;
+        let observedBuckets = 0;
+        for (const entry of filteredEntries) {
+          const provenance = accountDecisions.get(entry)?.provenance;
+          if (provenance === 'estimated-before-first-check') estimatedBuckets += 1;
+          else if (provenance === 'observed') observedBuckets += 1;
+        }
+        return {
+          attribution: {
+            estimatedBeforeFirstCheck: estimatedBuckets > 0,
+            estimatedBuckets,
+            observedBuckets,
+            observedChecks: Array.isArray(accountState.checks) ? accountState.checks.length : 0,
+          },
+        };
+      })() : {}),
     },
     syncedAt: postScanNow,
     ...(scan.complete &&
@@ -540,6 +546,7 @@ export async function fetchMemberIdentity({ url, token, deviceId, fetchFn = glob
       memberName: me.memberName,
       expectedEmailHash: me.expectedEmailHash,
       ...(hasUsageSince ? { usageSince } : {}),
+      familyStartAt: Number(me.familyStartAt) > 0 ? Math.floor(Number(me.familyStartAt)) : null,
     };
   } else if (response.status !== 404) {
     throw new Error(`Cannot verify this invite (HTTP ${response.status}).`);
@@ -562,6 +569,7 @@ export async function fetchMemberIdentity({ url, token, deviceId, fetchFn = glob
       memberName: member.name || identity?.memberName,
       expectedEmailHash: member.expectedEmailHash,
       ...(usageSince !== undefined ? { usageSince } : {}),
+      familyStartAt: Number(member.familyStartAt) > 0 ? Math.floor(Number(member.familyStartAt)) : null,
     };
   }
   const expected = identity.expectedEmailHash;

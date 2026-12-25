@@ -119,6 +119,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
     <div class="kpi-card">
       <div class="kpi-head">
         <span id="heroEyebrow" data-i18n="heroSpend">今日家庭组总用量</span>
+        <span class="mono" id="heroTokenRate" style="color:var(--muted)"></span>
         <span class="mono" id="heroPacingReset" style="color:var(--muted)"></span>
       </div>
       <div class="kpi-val-row">
@@ -332,8 +333,8 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
             </div>
           </div>
           <div class="field">
-            <label data-i18n="emailLbl">家庭组 Google 邮箱（选填 · 默认在看板展示，可在规则中开启脱敏遮挡；切其他号自动免计）</label>
-            <input id="newMemberEmail" class="mono" type="email" autocomplete="off" placeholder="如：alice@gmail.com（留空则不校验账号，服务端绝不存明文）" />
+            <label data-i18n="emailLbl">家庭组 Google 邮箱（必填 · 切换到其他账号自动免计）</label>
+            <input id="newMemberEmail" class="mono" type="email" autocomplete="off" required placeholder="如：alice@gmail.com（服务端只保存归属哈希）" />
           </div>
           <label class="quota-unlock-check">
             <input type="checkbox" id="newMemberUsageSinceNow" />
@@ -417,6 +418,11 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
                   <input id="setBoardTitle" />
                 </div>
                 <div class="field" style="margin:0">
+                  <label for="setFamilyStartAt" data-i18n="familyStartAtLbl">家庭组统计起始时间</label>
+                  <input id="setFamilyStartAt" class="mono" type="datetime-local" />
+                  <div class="settings-inline-hint" data-i18n="familyStartAtHint">统一按 UTC+8（北京时间）输入，历史用量会按此时间重新计算。</div>
+                </div>
+                <div class="field" style="margin:0">
                   <label for="setSyncInterval" data-i18n="syncIntervalLbl">组员同步间隔</label>
                   <div class="input-unit-wrap">
                     <input id="setSyncInterval" class="mono" type="number" min="15" max="3600" step="1" />
@@ -424,7 +430,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
                   </div>
                 </div>
               </div>
-              <div class="settings-inline-hint" id="syncIntervalHint" data-i18n="syncIntervalHint">Stop hook 与 sync --watch 共用（最低 15 秒）。用量和订阅额度同一次上传，未同步前默认 180 秒。</div>
+              <div class="settings-inline-hint" id="syncIntervalHint" data-i18n="syncIntervalHint">Stop Hook 触发本地统计与上报，手动 sync --watch 也使用该间隔。失败重试同样受节流，未同步前默认 180 秒。</div>
             </div>
           </section>
 

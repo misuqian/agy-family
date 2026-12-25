@@ -601,7 +601,11 @@ export async function handleAuthRoute({ request, url, path, now, ctx }) {
       isAdmin: caller.isAdmin,
       memberId: caller.memberId,
       memberName: caller.memberName,
-      ...(caller.via === 'member-token' ? { expectedEmailHash: caller.expectedEmailHash, usageSince: caller.usageSince ?? null } : {}),
+      ...(caller.via === 'member-token' ? {
+        expectedEmailHash: caller.expectedEmailHash,
+        usageSince: caller.usageSince ?? null,
+        familyStartAt: Number(settings.familyStartAt) > 0 ? Math.floor(Number(settings.familyStartAt)) : null,
+      } : {}),
     });
   }
 

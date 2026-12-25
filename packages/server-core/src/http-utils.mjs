@@ -45,6 +45,7 @@ export const ALLOWED_SETTINGS_KEYS = new Set([
   'offlineAlertHours',
   'syncIntervalSeconds',
   'timezoneOffsetMin',
+  'familyStartAt',
   'creditsPerUsd',
   'poolTotalCredits',
   'monthlyPlanCost',

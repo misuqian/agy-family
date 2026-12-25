@@ -94,7 +94,7 @@ export function recordVersionBlockResult({ home = homedir(), stateDir = '', err,
   return true;
 }
 
-export function checkPreInvocationVersionReminder({
+export function checkVersionReminder({
   localVersion,
   lastRes = null,
   home = homedir(),

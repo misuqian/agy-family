@@ -1,5 +1,5 @@
 export * from './account.mjs';
-export * from './cloud-quota.mjs';
+export * from './account-windows.mjs';
 export * from './buckets.mjs';
 export * from './fs-json.mjs';
 export * from './invite.mjs';
@@ -14,4 +14,3 @@ export * from './usage-sources.mjs';
 export * from './version.mjs';
 export * from './wal.mjs';
 export * from './official-quota.mjs';
-export { listQuotaProfiles, removeQuotaProfile, removeAllQuotaProfiles, withQuotaProfileLock } from './quota-profiles.mjs';

@@ -1,122 +1,12 @@
-// Zero-dependency interactive CLI prompts (↑/↓ arrow-key selector & text input)
-// and read-only local Antigravity email discovery for guided onboarding.
-
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+// Interactive prompts. Account discovery accepts only an explicitly supplied
+// email and never reads AGY files, tokens, keychains, or settings.
 import readline from 'node:readline';
-import {
-  defaultDesktopAppStoragePaths,
-  defaultIdeStateDbPaths,
-  hashEmailSha256,
-  maskEmailHint,
-  normalizeEmail,
-  readEmailFromCliTokenFile,
-  readEmailFromIdeStateDb,
-} from '../../core/src/account.mjs';
-import { listMasterConfigs } from '../../core/src/quota.mjs';
-import { listQuotaProfiles } from '../../core/src/quota-profiles.mjs';
-import { readQuotaProfileLogin } from '../../core/src/official-quota.mjs';
+import { hashEmailSha256, maskEmailHint } from '../../core/src/account.mjs';
 
-function readDesktopAppStorageEmail({ home, platform, env }) {
-  for (const filePath of defaultDesktopAppStoragePaths({ home, platform, env })) {
-    if (!filePath || !existsSync(filePath)) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-      if (!parsed || typeof parsed !== 'object') continue;
-      const email = normalizeEmail(
-        parsed['agy.onboarding.lastLoginUsername'] ||
-          parsed['agy.auth.email'] ||
-          parsed.email ||
-          parsed.userEmail ||
-          parsed.account?.email ||
-          '',
-      );
-      if (email) return email;
-    } catch {
-      // Ignore unreadable storage files.
-    }
-  }
-  return '';
-}
-
-async function readDesktopStateDbEmail({ home, platform, env }) {
-  for (const dbPath of defaultIdeStateDbPaths({ home, platform, env })) {
-    const email = await readEmailFromIdeStateDb(dbPath);
-    if (email) return email;
-  }
-  return '';
-}
-
-/**
- * Discover all deduplicated Google account emails currently visible on this machine
- * strictly read-only (CLI token, Antigravity Desktop storage/state DB, existing master.json).
- * Never reads or exposes OAuth access/refresh tokens.
- */
-export async function discoverLocalAccountCandidates({
-  home = homedir(),
-  platform = process.platform,
-  env = process.env,
-  officialEmail = '',
-} = {}) {
-  const byEmail = new Map();
-  const add = (rawEmail, tag, isActive) => {
-    const email = normalizeEmail(rawEmail);
-    if (!email || !email.includes('@')) return;
-    let entry = byEmail.get(email);
-    if (!entry) {
-      entry = {
-        email,
-        emailHash: hashEmailSha256(email),
-        maskedEmail: maskEmailHint(email),
-        sources: [],
-        isActive: false,
-      };
-      byEmail.set(email, entry);
-    }
-    if (tag && !entry.sources.includes(tag)) entry.sources.push(tag);
-    if (isActive) entry.isActive = true;
-  };
-
-  const desktopEmail = readDesktopAppStorageEmail({ home, platform, env });
-  const ideEmail = await readDesktopStateDbEmail({ home, platform, env });
-  const confirmed = normalizeEmail(officialEmail);
-  if (confirmed) add(confirmed, 'CLI', true);
-  if (desktopEmail) add(desktopEmail, 'Desktop', true);
-  if (ideEmail) add(ideEmail, 'IDE', true);
-  if (!confirmed) add(readEmailFromCliTokenFile(home).email, 'CLI', true);
-  for (const saved of listQuotaProfiles({ home })) {
-    const result = await readQuotaProfileLogin({ home, env, platform, expectedEmailHash: saved.emailHash });
-    if (result.email) add(result.email, '独立额度授权', false);
-  }
-
-  try {
-    const masters = listMasterConfigs({ home });
-    const multiMaster = masters.length > 1;
-    for (const master of masters) {
-      if (master?.emailAddress) {
-        const tag = multiMaster && (master.hostId || master.url) ? `已绑定主号 (${master.hostId || master.url})` : '已绑定主号';
-        add(master.emailAddress, tag, false);
-      }
-    }
-  } catch {
-    // Ignore missing master config.
-  }
-
-  const list = Array.from(byEmail.values()).map((entry) => {
-    const activeSources = entry.sources.filter((s) => s === 'Desktop' || s === 'IDE' || s === 'CLI');
-    const extraSources = entry.sources.filter((s) => s !== 'Desktop' && s !== 'IDE' && s !== 'CLI');
-    const parts = [];
-    if (activeSources.length > 0) parts.push(`${activeSources.join(' / ')} 当前登录`);
-    for (const s of extraSources) parts.push(s);
-    return {
-      ...entry,
-      sourceLabel: parts.join(' · ') || '本机记录',
-    };
-  });
-
-  list.sort((a, b) => Number(b.sources.includes('独立额度授权')) - Number(a.sources.includes('独立额度授权')) ||
-    Number(b.isActive) - Number(a.isActive));
-  return list;
+export async function discoverLocalAccountCandidates({ officialEmail = '' } = {}) {
+  const email = String(officialEmail || '').trim().toLowerCase();
+  if (!email) return [];
+  return [{ email, emailHash: hashEmailSha256(email), maskedEmail: maskEmailHint(email), sources: ['explicit'], isActive: true, sourceLabel: '显式邮箱' }];
 }
 
 export function isValidEmailInput(raw) {

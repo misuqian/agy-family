@@ -1,6 +1,6 @@
 // Local copy of the board's sync interval.
-// The family manager sets one interval. The Stop hook (and `sync --watch`) read this
-// file to throttle auto-sync. A local CLI flag never overrides the board interval.
+// The family manager sets one interval. Periodic sync and `sync --watch` read this
+// file to throttle automatic uploads. A local CLI flag never overrides the board interval.
 // Until a sync response has been saved (offline, or not synced yet), the interval is 180s.
 
 import { homedir } from 'node:os';

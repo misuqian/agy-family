@@ -513,7 +513,7 @@ export async function scanLocalUsage({
         verifiedHostedSources.add(source);
       } else if (trustHostedSources) {
         if (!matchesFilter) continue;
-        // Keychain-backed hosted store explicitly opted in by the user; filtered via account-ledger.
+        // Unverified hosted store explicitly opted in by the user; filtered via account-ledger.
         unverifiedHostedSources.add(source);
       } else {
         // Unverified hosted store under bound mode: skip safely without stalling native coverage/odometer.

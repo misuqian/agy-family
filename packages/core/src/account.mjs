@@ -1,790 +1,69 @@
-// Privacy-preserving Google Family account verification & non-family usage exclusion engine.
-//
-// Design guarantees:
-// 1. Plaintext email addresses NEVER leave the client or appear on public board endpoints;
-//    only normalized lowercase SHA-256 hex digests (`expectedEmailHash` / `activeEmailHash`) are compared.
-// 2. Reads local active account email strictly read-only (zero OS Keychain prompts, zero network calls).
-// 3. When a member switches to a non-family Google account (`activeEmailHash !== expectedEmailHash`),
-//    deltas accrued during that session are recorded in local `excluded` offsets and omitted from sync,
-//    so even switching accounts mid-hour never pollutes family group usage or share percentages.
+// Account hashing and local attribution.
+// Identity is obtained only from the explicit `agy login --status` observer in
+// account-windows.mjs. This module never reads tokens, keychains, settings, or
+// Antigravity state databases.
 
-import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { estimateUsageUsd } from './pricing.mjs';
-import { writeJsonAtomic } from './fs-json.mjs';
-import { loadSqliteAsync, loadSqliteSync } from './quiet-sqlite-warning.mjs';
-import { decodeCredentialJson, readAntigravitySystemCredentialSecret } from './system-credential.mjs';
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LEDGER_RETENTION_MS = 35 * 24 * 60 * 60 * 1000;
-const ACTIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const SYSTEM_CRED_CACHE_TTL_MS = 5 * 60 * 1000;
-const CLI_SESSION_TTL_MS = 5 * 60 * 1000;
 
 export function normalizeEmail(rawEmail) {
   const s = String(rawEmail || '').trim().toLowerCase();
-  if (!s || !EMAIL_BASIC_RE.test(s)) return '';
-  return s;
+  return s && EMAIL_BASIC_RE.test(s) ? s : '';
 }
 
-export function isSha256Hex(val) {
-  return SHA256_HEX_RE.test(String(val || '').trim());
+export function isSha256Hex(value) {
+  return SHA256_HEX_RE.test(String(value || '').trim());
 }
 
-export function normalizeSha256Hex(val) {
-  const s = String(val || '').trim().toLowerCase();
+export function normalizeSha256Hex(value) {
+  const s = String(value || '').trim().toLowerCase();
   return SHA256_HEX_RE.test(s) ? s : '';
 }
 
 export function hashEmailSha256(rawEmail) {
-  const clean = normalizeEmail(rawEmail);
-  if (!clean) return null;
-  return createHash('sha256').update(clean).digest('hex');
+  const email = normalizeEmail(rawEmail);
+  return email ? createHash('sha256').update(email).digest('hex') : null;
 }
 
 export function maskEmailHint(rawEmail) {
-  const clean = normalizeEmail(rawEmail);
-  if (!clean) return '';
-  const at = clean.indexOf('@');
-  const local = clean.slice(0, at);
-  const domain = clean.slice(at + 1);
+  const email = normalizeEmail(rawEmail);
+  if (!email) return '';
+  const at = email.indexOf('@');
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
   if (local.length <= 1) return `***@${domain}`;
   if (local.length === 2) return `${local[0]}***@${domain}`;
   return `${local.slice(0, 2)}***@${domain}`;
 }
 
-function decodeJwtEmailUnsafe(jwt) {
-  if (typeof jwt !== 'string' || !jwt.includes('.')) return '';
-  const parts = jwt.trim().split('.');
-  if (parts.length < 2 || !parts[1]) return '';
-  try {
-    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-    return normalizeEmail(claims?.email || '');
-  } catch {
-    return '';
+export function accountHashAtTimestamp(timestamp, accountState) {
+  const t = Number(timestamp);
+  if (!Number.isFinite(t)) return null;
+  const windows = Array.isArray(accountState?.windows) ? accountState.windows : [];
+  for (let i = windows.length - 1; i >= 0; i--) {
+    const window = windows[i];
+    const from = Number(window?.from);
+    const to = Number(window?.to) || 0;
+    if (Number.isFinite(from) && t >= from && (!to || t < to)) return normalizeSha256Hex(window?.emailHash) || null;
   }
+  return null;
 }
 
-export function extractEmailFromHookPayload(payload) {
-  if (!payload || typeof payload !== 'object') return '';
-  const candidate =
-    payload.email ||
-    payload.user_email ||
-    payload.userEmail ||
-    payload.account?.email ||
-    payload.user?.email ||
-    '';
-  return normalizeEmail(candidate);
+// Kept as a narrow explicit input adapter for callers that already have a
+// status result. It does not inspect local files or process credentials.
+export function detectLocalActiveAccountHash() {
+  return { emailHash: null, source: 'account-window-only', bySource: {}, strictBySource: {} };
 }
 
-function writeAccountCacheAtomic(cacheFile, data) {
-  writeJsonAtomic(cacheFile, data, 0o600);
-}
-
-export function writeActiveAccountCache(
-  emailHash,
-  { home = homedir(), slot = 'any', source = 'detected', now = Date.now(), busy = false, minRewriteMs = 0 } = {},
-) {
-  const cleanHash = normalizeSha256Hex(emailHash);
-  if (!cleanHash) return false;
-  const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
-  try {
-    let existing = {};
-    if (existsSync(cacheFile)) {
-      try {
-        existing = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
-      } catch {
-        existing = {};
-      }
-    }
-    const cleanSource = String(source || 'detected').slice(0, 24);
-    const wantBusy = Boolean(busy && slot === 'cli');
-    const slotKey = slot === 'desktop' || slot === 'ide' || slot === 'cli' ? slot : '';
-    if (minRewriteMs > 0 && existing.emailHash === cleanHash && existing.source === cleanSource) {
-      const prevObs = Number(slotKey ? existing[slotKey]?.observedAt : existing.observedAt) || 0;
-      const sameSlot =
-        !slotKey ||
-        (existing[slotKey]?.emailHash === cleanHash &&
-          existing[slotKey]?.source === cleanSource &&
-          Boolean(existing[slotKey]?.busy) === wantBusy);
-      if (sameSlot && prevObs > 0 && now >= prevObs && now - prevObs < minRewriteMs) {
-        return true;
-      }
-    }
-    const entry = { emailHash: cleanHash, source: cleanSource, observedAt: now };
-    if (wantBusy) entry.busy = true;
-    const next = {
-      ...existing,
-      emailHash: cleanHash,
-      source: entry.source,
-      observedAt: now,
-      ...(slotKey ? { [slotKey]: entry } : {}),
-    };
-    writeAccountCacheAtomic(cacheFile, next);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readActiveAccountCache(home, now, maxAgeMs = ACTIVE_CACHE_TTL_MS) {
-  try {
-    const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
-    if (!existsSync(cacheFile)) return { any: '', desktop: '', ide: '', cli: '', systemCred: null };
-    const cached = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
-    const ttl = Math.max(0, Number(maxAgeMs) || ACTIVE_CACHE_TTL_MS);
-    const fresh = (entry) =>
-      entry &&
-      normalizeSha256Hex(entry.emailHash) &&
-      now >= Number(entry.observedAt || 0) &&
-      now - Number(entry.observedAt || 0) <= ttl
-        ? normalizeSha256Hex(entry.emailHash)
-        : '';
-    const sysRaw = cached.systemCred && typeof cached.systemCred === 'object' ? cached.systemCred : null;
-    const systemCred =
-      sysRaw && Number.isFinite(Number(sysRaw.observedAt))
-        ? {
-            emailHash: normalizeSha256Hex(sysRaw.emailHash || ''),
-            scopeFp: String(sysRaw.scopeFp || ''),
-            observedAt: Number(sysRaw.observedAt),
-          }
-        : null;
-    const cli = fresh(cached.cli);
-    const cliEvidence = cli && ['hook', 'statusline', 'agy-login'].includes(cached.cli.source)
-      ? { emailHash: cli, observedAt: cached.cli.observedAt, source: cached.cli.source, busy: cached.cli.busy === true }
-      : null;
-    return {
-      any: fresh(cached),
-      desktop: fresh(cached.desktop),
-      ide: fresh(cached.ide),
-      cli,
-      cliEvidence,
-      cliSession: cliEvidence && now - cliEvidence.observedAt <= CLI_SESSION_TTL_MS ? cliEvidence : null,
-      systemCred,
-    };
-  } catch {
-    return { any: '', desktop: '', ide: '', cli: '', systemCred: null };
-  }
-}
-
-// A live CLI observation belongs to this surface. A saved quota account or the
-// modification time of a refreshed legacy credential cannot establish that.
-export function readRecentCliSession({ home = homedir(), now = Date.now(), allowSaved = false } = {}) {
-  const cache = readActiveAccountCache(home, now);
-  return (allowSaved ? cache.cliEvidence : cache.cliSession) || null;
-}
-
-function writeSystemCredentialAccountCache(emailHash, { home = homedir(), scopeFp = '', now = Date.now() } = {}) {
-  const cacheFile = join(home, '.config', 'agy-family', 'active-account.json');
-  try {
-    let existing = {};
-    if (existsSync(cacheFile)) {
-      try {
-        existing = JSON.parse(readFileSync(cacheFile, 'utf8')) || {};
-      } catch {
-        existing = {};
-      }
-    }
-    const cleanHash = normalizeSha256Hex(emailHash);
-    const next = {
-      ...existing,
-      systemCred: {
-        emailHash: cleanHash,
-        scopeFp: String(scopeFp || ''),
-        observedAt: now,
-      },
-    };
-    writeAccountCacheAtomic(cacheFile, next);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function fingerprintCredentialUserScope({ home = homedir(), platform = process.platform, env = process.env } = {}) {
-  if (platform !== 'win32') return '';
-  const useEnvDirs = home === homedir() || env !== process.env;
-  const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
-  const candidates = [
-    join(appData, 'Antigravity', 'credential-user-scope'),
-    join(appData, 'antigravity', 'credential-user-scope'),
-  ];
-  for (const fp of candidates) {
-    try {
-      if (!existsSync(fp)) continue;
-      const st = statSync(fp);
-      return `${Math.round(st.mtimeMs || 0)}:${Number(st.size) || 0}`;
-    } catch {
-      // Ignore inaccessible scope marker.
-    }
-  }
-  return '';
-}
-
-export function extractEmailFromSystemCredentialSecret(secret) {
-  const parsed = decodeCredentialJson(secret);
-  if (!parsed || typeof parsed !== 'object') return '';
-  const token = parsed.token && typeof parsed.token === 'object' ? parsed.token : parsed;
-  return (
-    normalizeEmail(parsed.id_token_email || parsed.email || parsed.account?.email || token.email || token.id_token_email || '') ||
-    decodeJwtEmailUnsafe(parsed.id_token || parsed.idToken || token.id_token || token.idToken || '')
-  );
-}
-
-function readEmailHashFromSystemCredential({
-  home = homedir(),
-  platform = process.platform,
-  env = process.env,
-  now = Date.now(),
-  cachedSystemCred = null,
-  freshSystemCredential = false,
-  persistCache = true,
-  execFileSyncFn = undefined,
-} = {}) {
-  const scopeFp = fingerprintCredentialUserScope({ home, platform, env });
-  if (
-    !freshSystemCredential &&
-    cachedSystemCred &&
-    cachedSystemCred.scopeFp === scopeFp &&
-    now - cachedSystemCred.observedAt >= 0 &&
-    now - cachedSystemCred.observedAt <= SYSTEM_CRED_CACHE_TTL_MS
-  ) {
-    return cachedSystemCred.emailHash || '';
-  }
-  const secret = readAntigravitySystemCredentialSecret({
-    platform,
-    env,
-    ...(typeof execFileSyncFn === 'function' ? { execFileSyncFn } : {}),
-  });
-  const email = secret ? extractEmailFromSystemCredentialSecret(secret) : '';
-  const emailHash = email ? hashEmailSha256(email) || '' : '';
-  if (persistCache !== false) {
-    writeSystemCredentialAccountCache(emailHash, { home, scopeFp, now });
-  }
-  return emailHash;
-}
-
-export function defaultDesktopAppStoragePaths({
-  home = homedir(),
-  platform = process.platform,
-  env = process.env,
-} = {}) {
-  const useEnvDirs = home === homedir() || env !== process.env;
-  if (platform === 'darwin') {
-    return [join(home, 'Library', 'Application Support', 'Antigravity', 'app_storage.json')];
-  }
-  if (platform === 'win32') {
-    const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
-    const localAppData = (useEnvDirs && env.LOCALAPPDATA) || join(home, 'AppData', 'Local');
-    return [
-      join(appData, 'Antigravity', 'app_storage.json'),
-      join(localAppData, 'Antigravity', 'app_storage.json'),
-    ];
-  }
-  const xdg = (useEnvDirs && env.XDG_CONFIG_HOME) || join(home, '.config');
-  return [join(xdg, 'Antigravity', 'app_storage.json')];
-}
-
-const IDE_USER_DATA_DIR_NAMES = ['Antigravity IDE', 'Antigravity'];
-
-export function defaultIdeStateDbPaths({ home = homedir(), platform = process.platform, env = process.env } = {}) {
-  const useEnvDirs = home === homedir() || env !== process.env;
-  if (platform === 'darwin') {
-    return IDE_USER_DATA_DIR_NAMES.map((dir) =>
-      join(home, 'Library', 'Application Support', dir, 'User', 'globalStorage', 'state.vscdb'),
-    );
-  }
-  if (platform === 'win32') {
-    const appData = (useEnvDirs && env.APPDATA) || join(home, 'AppData', 'Roaming');
-    return IDE_USER_DATA_DIR_NAMES.map((dir) =>
-      join(appData, dir, 'User', 'globalStorage', 'state.vscdb'),
-    );
-  }
-  const xdg = (useEnvDirs && env.XDG_CONFIG_HOME) || join(home, '.config');
-  return IDE_USER_DATA_DIR_NAMES.map((dir) =>
-    join(xdg, dir, 'User', 'globalStorage', 'state.vscdb'),
-  );
-}
-
-function safeMtimeMs(filePath) {
-  try {
-    return statSync(filePath).mtimeMs || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function readEmailFromDesktopAppStorage(filePath) {
-  if (!filePath || !existsSync(filePath)) return { email: '', mtimeMs: 0 };
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return { email: '', mtimeMs: 0 };
-    const email = normalizeEmail(
-      parsed['agy.onboarding.lastLoginUsername'] ||
-        parsed['agy.auth.email'] ||
-        parsed.email ||
-        parsed.userEmail ||
-        parsed.account?.email ||
-        '',
-    );
-    return { email, mtimeMs: email ? safeMtimeMs(filePath) : 0 };
-  } catch {
-    return { email: '', mtimeMs: 0 };
-  }
-}
-
-const NON_OAUTH_HOSTED_AUTH_TYPES = new Set([
-  'gemini-api-key',
-  'agent-platform',
-  'vertex-ai',
-  'api-key',
-]);
-
-export function readEmailFromOAuthTokenFile(tokPath) {
-  if (!tokPath || !existsSync(tokPath)) return { email: '', mtimeMs: 0 };
-  try {
-    let raw = readFileSync(tokPath, 'utf8').trim();
-    if (raw.startsWith('go-keyring-base64:')) {
-      raw = Buffer.from(raw.slice('go-keyring-base64:'.length), 'base64').toString('utf8').trim();
-    } else if (raw.startsWith('go-keyring-encoded:')) {
-      const hex = raw.slice('go-keyring-encoded:'.length);
-      if (/^(?:[\da-f]{2})+$/i.test(hex)) {
-        raw = Buffer.from(hex, 'hex').toString('utf8').trim();
-      }
-    }
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return { email: '', mtimeMs: 0 };
-    const token = parsed.token && typeof parsed.token === 'object' ? parsed.token : parsed;
-    const email =
-      normalizeEmail(
-        parsed.id_token_email ||
-          parsed.email ||
-          parsed.account?.email ||
-          token.email ||
-          token.id_token_email ||
-          '',
-      ) ||
-      decodeJwtEmailUnsafe(parsed.id_token || parsed.idToken || token.id_token || token.idToken || '');
-    return { email, mtimeMs: email ? safeMtimeMs(tokPath) : 0 };
-  } catch {
-    return { email: '', mtimeMs: 0 };
-  }
-}
-
-export function readEmailFromCliTokenFile(home) {
-  const candidates = [
-    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'),
-    join(home, '.gemini', 'jetski-standalone-oauth-token'),
-    join(home, '.gemini', 'jetski-standalone-oauth-token-unified'),
-  ];
-  let best = { email: '', mtimeMs: 0 };
-  for (const tokPath of candidates) {
-    const res = readEmailFromOAuthTokenFile(tokPath);
-    if (res.email && res.mtimeMs >= best.mtimeMs) {
-      best = res;
-    }
-  }
-  return best;
-}
-
-/**
- * Inspects a hosted frontend's app-data directory (`dirname(conversationsDir)`) strictly read-only
- * to determine whether its conversations use non-subscription API keys or a locally verifiable
- * Google OAuth token (e.g. T3 Code per-instance `antigravity-oauth-token`/`acp_token.json`,
- * Orca file-storage slot copies, or standalone ACP profiles). Never invokes OS Keychain prompts.
- */
-export function inspectHostedRootAuth(conversationsDir) {
-  if (!conversationsDir) return { kind: 'unverified', authType: '', emailHash: null };
-  const appDataDir = dirname(conversationsDir);
-  let authType = '';
-  const settingsPath = join(appDataDir, 'settings.json');
-  if (existsSync(settingsPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      const rawType = String(parsed?.auth?.type || '').trim().toLowerCase();
-      if (rawType) {
-        authType = rawType;
-        if (NON_OAUTH_HOSTED_AUTH_TYPES.has(rawType)) {
-          return { kind: 'non-oauth', authType: rawType, emailHash: null };
-        }
-      }
-    } catch {
-      // Ignore malformed settings.json and continue checking token files.
-    }
-  }
-
-  let best = { email: '', mtimeMs: 0 };
-  for (const filename of ['antigravity-oauth-token', 'antigravity-oauth-token-unified', 'acp_token.json']) {
-    const res = readEmailFromOAuthTokenFile(join(appDataDir, filename));
-    if (res.email && res.mtimeMs >= best.mtimeMs) {
-      best = res;
-    }
-  }
-  if (best.email) {
-    const emailHash = hashEmailSha256(best.email) || null;
-    if (emailHash) {
-      return { kind: 'oauth', authType: authType || 'oauth', emailHash };
-    }
-  }
-  return { kind: 'unverified', authType, emailHash: null };
-}
-
-function decodeSqliteItemValue(raw) {
-  if (raw === null || raw === undefined) return '';
-  if (typeof raw === 'string') return raw;
-  if (Buffer.isBuffer(raw) || raw instanceof Uint8Array) {
-    return Buffer.from(raw).toString('utf8');
-  }
-  return String(raw);
-}
-
-const IDE_STATE_AUTH_QUERY =
-  "SELECT key, value FROM ItemTable WHERE key IN ('google.google-antigravity', 'antigravityAuthStatus')";
-
-export function extractEmailFromIdeStateValues(readValue) {
-  if (typeof readValue !== 'function') return '';
-  const parseJsonValue = (key) => {
-    const raw = decodeSqliteItemValue(readValue(key));
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
-  };
-
-  // Antigravity 2.x standalone IDE extension global state (`google.google-antigravity`)
-  const extState = parseJsonValue('google.google-antigravity');
-  if (extState) {
-    let storage = extState['antigravity-storage'];
-    if (typeof storage === 'string') {
-      try {
-        storage = JSON.parse(storage);
-      } catch {
-        storage = null;
-      }
-    }
-    const email = normalizeEmail(
-      storage?.['agy.onboarding.lastLoginUsername'] ||
-        storage?.['agy.auth.email'] ||
-        storage?.email ||
-        storage?.userEmail ||
-        storage?.account?.email ||
-        extState['agy.onboarding.lastLoginUsername'] ||
-        extState['agy.auth.email'] ||
-        extState.email ||
-        extState.account?.email ||
-        '',
-    );
-    if (email) return email;
-  }
-
-  // Antigravity 1.x VS Code fork (`antigravityAuthStatus`)
-  const authStatus = parseJsonValue('antigravityAuthStatus');
-  if (authStatus) {
-    const email = normalizeEmail(authStatus.email || authStatus.account?.email || '');
-    if (email) return email;
-  }
-
-  return '';
-}
-
-const ideStateMemo = new Map();
-
-function readIdeStateFingerprint(dbPath) {
-  try {
-    const st = statSync(dbPath);
-    let walMtimeMs = 0;
-    let walSize = 0;
-    try {
-      const wst = statSync(`${dbPath}-wal`);
-      walMtimeMs = wst.mtimeMs;
-      walSize = wst.size;
-    } catch {}
-    return `${st.mtimeMs}:${st.size}:${walMtimeMs}:${walSize}`;
-  } catch {
-    return '';
-  }
-}
-
-export function readEmailFromIdeStateDbSync(dbPath) {
-  if (!dbPath || !existsSync(dbPath)) return '';
-  const fp = readIdeStateFingerprint(dbPath);
-  if (fp) {
-    const hit = ideStateMemo.get(dbPath);
-    if (hit && hit.fp === fp) return hit.email;
-  }
-  let db;
-  try {
-    const { DatabaseSync } = loadSqliteSync();
-    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
-    const rows = db.prepare(IDE_STATE_AUTH_QUERY).all();
-    const byKey = new Map(rows.map((r) => [String(r?.key || ''), r?.value]));
-    const email = extractEmailFromIdeStateValues((key) => byKey.get(key));
-    if (fp) {
-      if (ideStateMemo.size >= 32) ideStateMemo.clear();
-      ideStateMemo.set(dbPath, { fp, email });
-    }
-    return email;
-  } catch {
-    return '';
-  } finally {
-    try {
-      db?.close();
-    } catch {}
-  }
-}
-
-export async function readEmailFromIdeStateDb(dbPath, sqlJsModule = null) {
-  if (!dbPath || !existsSync(dbPath)) return '';
-  const fp = !sqlJsModule ? readIdeStateFingerprint(dbPath) : '';
-  if (fp) {
-    const hit = ideStateMemo.get(dbPath);
-    if (hit && hit.fp === fp) return hit.email;
-  }
-  try {
-    const { DatabaseSync } = await loadSqliteAsync();
-    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
-    try {
-      const rows = db.prepare(IDE_STATE_AUTH_QUERY).all();
-      const byKey = new Map(rows.map((r) => [String(r?.key || ''), r?.value]));
-      const email = extractEmailFromIdeStateValues((key) => byKey.get(key));
-      if (fp) {
-        if (ideStateMemo.size >= 32) ideStateMemo.clear();
-        ideStateMemo.set(dbPath, { fp, email });
-      }
-      if (email) return email;
-    } finally {
-      try {
-        db.close();
-      } catch {}
-    }
-  } catch {
-    // Fall through to optional sql.js reader if running inside an Electron extension host or TCC-restricted shell.
-  }
-
-  if (sqlJsModule && typeof sqlJsModule.Database === 'function') {
-    let db;
-    try {
-      const { readSqliteFileWithWal } = await import('./wal.mjs');
-      const bytes = readSqliteFileWithWal(dbPath);
-      db = new sqlJsModule.Database(bytes);
-      const res = db.exec(IDE_STATE_AUTH_QUERY);
-      const byKey = new Map((res?.[0]?.values || []).map((row) => [String(row?.[0] || ''), row?.[1]]));
-      return extractEmailFromIdeStateValues((key) => byKey.get(key));
-    } catch {
-      return '';
-    } finally {
-      try {
-        db?.close();
-      } catch {}
-    }
-  }
-  return '';
-}
-
-export async function detectLocalActiveAccountHash({
-  home = homedir(),
-  clientKind = 'cli',
-  expectedEmailHash = '',
-  hintEmail = '',
-  hintEmailHash = '',
-  ideStateDbPath = '',
-  sqlJsModule = null,
-  platform = process.platform,
-  env = process.env,
-  now,
-  readSystemCredential = undefined,
-  freshSystemCredential = false,
-  persistCache = true,
-  execFileSyncFn = undefined,
-  maxCacheAgeMs = ACTIVE_CACHE_TTL_MS,
-} = {}) {
-  const hasExplicitNow = now !== undefined;
-  const startNow = hasExplicitNow ? now : Date.now();
-  const cleanExpected = normalizeSha256Hex(expectedEmailHash);
-  const explicitHint = normalizeSha256Hex(hintEmailHash) || hashEmailSha256(hintEmail) || '';
-
-  const guiSurfaces = [];
-  let desktopAppHash = '';
-  let desktopAppMtimeMs = 0;
-
-  // 1. Antigravity 2.0 Desktop App (`app_storage.json` -> `agy.onboarding.lastLoginUsername`)
-  for (const appStoragePath of defaultDesktopAppStoragePaths({ home, platform, env })) {
-    const res = readEmailFromDesktopAppStorage(appStoragePath);
-    const h = hashEmailSha256(res.email) || '';
-    if (h) {
-      desktopAppHash = h;
-      desktopAppMtimeMs = res.mtimeMs;
-      guiSurfaces.push({
-        hash: h,
-        source: 'desktop-app-storage',
-        mtimeMs: res.mtimeMs,
-        kind: 'desktop-app',
-      });
-      break;
-    }
-  }
-
-  // 2. Antigravity 2.x standalone IDE & 1.x VS Code fork (`state.vscdb`)
-  // Always inspect alongside Desktop App storage so a stale Desktop App login never shadows
-  // an active Antigravity 2.x IDE family login (and multi-group hooks can route per surface).
-  const ideDbCandidates = [
-    ...(ideStateDbPath ? [ideStateDbPath] : []),
-    ...defaultIdeStateDbPaths({ home, platform, env }),
-  ];
-  const seenIdePaths = new Set();
-  const ideDbMatches = [];
-  for (const candidate of ideDbCandidates) {
-    if (!candidate || seenIdePaths.has(candidate)) continue;
-    seenIdePaths.add(candidate);
-    const h = hashEmailSha256(await readEmailFromIdeStateDb(candidate, sqlJsModule)) || '';
-    if (!h) continue;
-    const mtimeMs = safeMtimeMs(candidate);
-    const entry = {
-      hash: h,
-      source: 'ide-state',
-      mtimeMs,
-      kind: 'ide',
-    };
-    guiSurfaces.push(entry);
-    ideDbMatches.push(entry);
-  }
-  let ideStateHash = '';
-  if (ideDbMatches.length > 0) {
-    const matchedIde = cleanExpected ? ideDbMatches.find((s) => s.hash === cleanExpected) : null;
-    const newestIde =
-      matchedIde || ideDbMatches.reduce((best, cur) => (cur.mtimeMs > best.mtimeMs ? cur : best), ideDbMatches[0]);
-    ideStateHash = newestIde.hash;
-  }
-
-  let ideHash = '';
-  let ideSource = '';
-  let ideMtimeMs = 0;
-  if (guiSurfaces.length > 0) {
-    const matchedGui = cleanExpected ? guiSurfaces.find((s) => s.hash === cleanExpected) : null;
-    const chosen =
-      matchedGui ||
-      guiSurfaces.reduce((best, cur) => (cur.mtimeMs > best.mtimeMs ? cur : best), guiSurfaces[0]);
-    ideHash = chosen.hash;
-    ideSource = chosen.source;
-    ideMtimeMs = chosen.mtimeMs;
-  }
-
-  const effectiveNow = hasExplicitNow ? now : Math.max(startNow, Date.now());
-  const cached = readActiveAccountCache(home, effectiveNow, maxCacheAgeMs);
-  // The legacy Windows slot may still identify the previous account long
-  // after a switch (#33). Until the next official login check, prefer the
-  // last direct observation within the normal, bounded account-cache TTL.
-  const cliInfo = (platform === 'win32' ? cached.cliEvidence : cached.cliSession) || readEmailFromCliTokenFile(home);
-  let cliHash = cliInfo.emailHash || hashEmailSha256(cliInfo.email) || '';
-  let cliSource = cliInfo.source || (cliHash ? 'cli-token' : '');
-  const cliMtimeMs = cliInfo.observedAt || cliInfo.mtimeMs;
-
-  // Windows agy CLI (1.5+) stores its OAuth credential in Windows Credential Manager (`gemini:antigravity`)
-  // instead of `~/.gemini/*oauth-token`. Fall back strictly to the live OS credential (never the saved
-  // family vault) when no CLI token file exists, cached by hash + `credential-user-scope` fingerprint.
-  const shouldReadSystemCred =
-    !explicitHint &&
-    !cliHash &&
-    (readSystemCredential === true ||
-      (readSystemCredential !== false &&
-        platform === 'win32' &&
-        (typeof execFileSyncFn === 'function' || home === homedir())));
-  if (shouldReadSystemCred) {
-    const sysHash = readEmailHashFromSystemCredential({
-      home,
-      platform,
-      env,
-      now: effectiveNow,
-      cachedSystemCred: cached.systemCred,
-      freshSystemCredential,
-      persistCache,
-      execFileSyncFn,
-    });
-    if (sysHash) {
-      cliHash = sysHash;
-      cliSource = platform === 'win32' ? 'windows-credential' : 'system-credential';
-    }
-  }
-
-  const resolvedDesktop = ideHash || cached.desktop || cached.ide || explicitHint || cliHash || cached.any || null;
-  const resolvedDesktopApp = desktopAppHash || (ideStateHash ? null : cached.desktop || null);
-  const resolvedIde = ideStateHash || cached.ide || null;
-  const resolvedCli = explicitHint || cliHash || cached.cli || null;
-  // Surface-strict hashes with zero cross-surface fallback (used by PreInvocation lock & version-gate
-  // checks so a personal login on IDE/Desktop can never exempt a locked CLI session, or vice versa).
-  const strictBySource = {
-    desktop: ideHash || cached.desktop || cached.ide || explicitHint || null,
-    desktopApp: resolvedDesktopApp,
-    ide: resolvedIde,
-    cli: explicitHint || cliHash || cached.cli || null,
-  };
-
-  let primaryHash = null;
-  let primarySource = 'none';
-  if (explicitHint) {
-    primaryHash = explicitHint;
-    primarySource = 'hint';
-  } else if (clientKind === 'extension') {
-    if (ideHash) {
-      primaryHash = ideHash;
-      primarySource = ideSource;
-    } else if (cached.ide || cached.desktop) {
-      primaryHash = cached.ide || cached.desktop;
-      primarySource = 'ide-cache';
-    } else if (cliHash) {
-      primaryHash = cliHash;
-      primarySource = cliSource || 'cli-token';
-    } else if (cached.any) {
-      primaryHash = cached.any;
-      primarySource = 'hook-cache';
-    }
-  } else if (cliHash && ideHash) {
-    // Unified CLI covers BOTH Desktop IDE and agy CLI:
-    // If either surface is logged into the bound family email, report verified as primary
-    // (while bySource still excludes the non-family surface's buckets independently!).
-    if (cleanExpected && ideHash === cleanExpected && cliHash !== cleanExpected) {
-      primaryHash = ideHash;
-      primarySource = ideSource;
-    } else if (cleanExpected && cliHash === cleanExpected && ideHash !== cleanExpected) {
-      primaryHash = cliHash;
-      primarySource = cliSource || 'cli-token';
-    } else if (ideMtimeMs > cliMtimeMs) {
-      primaryHash = ideHash;
-      primarySource = ideSource;
-    } else {
-      primaryHash = cliHash;
-      primarySource = cliSource || 'cli-token';
-    }
-  } else if (cliHash) {
-    primaryHash = cliHash;
-    primarySource = cliSource || 'cli-token';
-  } else if (ideHash) {
-    primaryHash = ideHash;
-    primarySource = ideSource;
-  } else if (cached.desktop || cached.ide || cached.cli || cached.any) {
-    primaryHash = cached.cli || cached.ide || cached.desktop || cached.any;
-    primarySource = 'hook-cache';
-  }
-
-  return {
-    emailHash: primaryHash,
-    source: primarySource,
-    cliSource,
-    bySource: {
-      desktop: resolvedDesktop,
-      desktopApp: resolvedDesktopApp,
-      ide: resolvedIde,
-      cli: resolvedCli,
-    },
-    strictBySource,
-  };
+// Hosted stores are never authenticated through local credential material.
+// The scanner may still read their numeric SQLite buckets when the caller has
+// explicitly opted in, and account attribution remains based on account windows.
+export function inspectHostedRootAuth() {
+  return { kind: 'unverified', authType: '', emailHash: null };
 }
 
 function makeRawSnap(b) {
@@ -812,15 +91,15 @@ function parseFingerprintSnap(fp) {
 function pruneMapByHour(obj, minHourMs) {
   const out = {};
   if (!obj || typeof obj !== 'object') return out;
-  for (const [k, v] of Object.entries(obj)) {
-    const hourMs = Number(String(k).split('|')[0]);
-    if (Number.isFinite(hourMs) && hourMs >= minHourMs && v && typeof v === 'object') {
-      out[k] = {
-        in: Math.max(0, Number(v.in) || 0),
-        out: Math.max(0, Number(v.out) || 0),
-        cache: Math.max(0, Number(v.cache) || 0),
-        think: Math.max(0, Number(v.think) || 0),
-        steps: Math.max(0, Number(v.steps) || 0),
+  for (const [key, value] of Object.entries(obj)) {
+    const hourMs = Number(String(key).split('|')[0]);
+    if (Number.isFinite(hourMs) && hourMs >= minHourMs && value && typeof value === 'object') {
+      out[key] = {
+        in: Math.max(0, Number(value.in) || 0),
+        out: Math.max(0, Number(value.out) || 0),
+        cache: Math.max(0, Number(value.cache) || 0),
+        think: Math.max(0, Number(value.think) || 0),
+        steps: Math.max(0, Number(value.steps) || 0),
       };
     }
   }
@@ -829,43 +108,29 @@ function pruneMapByHour(obj, minHourMs) {
 
 function mergeAttributedBuckets(list) {
   const map = new Map();
-  for (const b of list || []) {
-    const key = `${b.hourMs}|${b.source}|${b.model}`;
+  for (const bucket of list || []) {
+    const key = `${bucket.hourMs}|${bucket.source}|${bucket.model}`;
     const prev = map.get(key);
     if (!prev) {
-      const { surface: _surface, ...clean } = b;
+      const { surface: _surface, ...clean } = bucket;
       map.set(key, { ...clean });
-    } else {
-      prev.inputTokens += b.inputTokens;
-      prev.outputTokens += b.outputTokens;
-      prev.cacheReadTokens += b.cacheReadTokens;
-      prev.thinkingTokens += b.thinkingTokens;
-      prev.steps += b.steps;
-      prev.estUsd = estimateUsageUsd({
-        model: prev.model,
-        input: prev.inputTokens,
-        output: prev.outputTokens,
-        cacheRead: prev.cacheReadTokens,
-      });
+      continue;
     }
+    prev.inputTokens += bucket.inputTokens;
+    prev.outputTokens += bucket.outputTokens;
+    prev.cacheReadTokens += bucket.cacheReadTokens;
+    prev.thinkingTokens += bucket.thinkingTokens;
+    prev.steps += bucket.steps;
+    prev.estUsd = estimateUsageUsd({
+      model: prev.model,
+      input: prev.inputTokens,
+      output: prev.outputTokens,
+      cacheRead: prev.cacheReadTokens,
+    });
   }
-  return [...map.values()].sort(
-    (a, b) => a.hourMs - b.hourMs || a.source.localeCompare(b.source) || a.model.localeCompare(b.model),
-  );
+  return [...map.values()].sort((a, b) => a.hourMs - b.hourMs || a.source.localeCompare(b.source) || a.model.localeCompare(b.model));
 }
 
-/**
- * Filters aggregated hourly buckets against the member's bound Google Family email SHA-256 hash.
- * - `unbound` (no `expectedEmailHash`): passes all buckets through untouched (merging surface-tagged desktop buckets).
- * - `mismatch` (`activeEmailHash` present and != `expectedEmailHash`): accumulates any token/step growth
- *   since the last verified snapshot into persistent `excluded` offsets, and omits non-family buckets
- *   so non-family account usage is never uploaded.
- * - `verified` (`activeEmailHash === expectedEmailHash`): subtracts accumulated `excluded` offsets per bucket
- *   and updates `lastRaw` watermarks, so switching away and switching back within the same hour preserves
- *   exact family-only attribution.
- * - Desktop App (`surface: 'desktopApp'`) and Antigravity 2.x IDE (`surface: 'ide'`) are attributed
- *   independently against their own `activeBySource` slot before merging back into `source: 'desktop'`.
- */
 export function applyAccountAttributionFilter(
   rawBuckets = [],
   {

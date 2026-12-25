@@ -32,6 +32,7 @@ import {
   resolveFamilyPoolQuotas,
   resolveFamilyQuotas,
 } from './quota-reconcile.mjs';
+import { computeTokenSpeedPrediction } from '../token-speed.mjs';
 import {
   computeCreditsReconciliation,
   computeCycleInfo,
@@ -124,6 +125,7 @@ export async function buildBoardPayload(
   } = {},
 ) {
   const settings = preloadedSettings || (await loadSettings(db, envDefaults));
+  const familyStartAtMs = Number(settings.familyStartAt) > 0 ? Math.floor(Number(settings.familyStartAt)) : 0;
   const sourceFilter = USAGE_SOURCES.includes(source) ? source : 'all';
   const offsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60 * 1000;
   const win = getPeriodWindow(period, {
@@ -196,7 +198,7 @@ export async function buildBoardPayload(
     comparisonLabelKey = 'prevRange';
   }
 
-  const queryStart = Math.min(win.startMs, trendStartMs, cycleInfo.cycleStartMs, prevStartMs, now - 8 * DAY_MS);
+  const queryStart = Math.max(familyStartAtMs || 0, Math.min(win.startMs, trendStartMs, cycleInfo.cycleStartMs, prevStartMs, now - 8 * DAY_MS));
   const queryEnd = Math.max(win.endMs, trendEndMs, prevEndMs, now + HOUR_MS);
   const integritySince = now - 7 * DAY_MS;
   const effectiveMinClientVersion = resolveEffectiveMinClientVersion(settings.minClientVersion);
@@ -370,6 +372,7 @@ export async function buildBoardPayload(
   const liveTodayUsdByMember = new Map();
 
   for (const b of buckets || []) {
+    if (familyStartAtMs && Number(b.bucket_hour_ms) < familyStartAtMs) continue;
     const memberObj = byMember.get(b.member_id) || null;
     if (memberObj) {
       let mBuckets = bucketsByMember.get(b.member_id);
@@ -783,6 +786,7 @@ export async function buildBoardPayload(
     h.sharePct = hourlyTotalUsd > 0 ? roundPct(((Number(h.usd) || 0) / hourlyTotalUsd) * 100) : 0;
     h.poolPct = poolTotalCredits > 0 ? roundPct((((Number(h.usd) || 0) * creditsPerUsd) / poolTotalCredits) * 100) : null;
   }
+  const tokenSpeedPrediction = computeTokenSpeedPrediction(hourlyList, now);
 
   const dailyTrendList = Array.from(dailyTrendMap.values()).map(finalizeSlotMembers);
   const trendTotalUsd = dailyTrendList.reduce((s, d) => s + (Number(d.usd) || 0), 0);
@@ -910,6 +914,7 @@ export async function buildBoardPayload(
       cacheSavedUsd: totalCacheSavedUsd,
       ...sourceBreakdown(sourceTotals, 'SharePct'),
     },
+    tokenSpeedPrediction,
     members,
     hourly: hourlyList,
     dailyTrend: dailyTrendList,
@@ -994,6 +999,7 @@ export async function buildMemberDetailPayload(
   if (!member) return null;
 
   const settings = preloadedSettings || (await loadSettings(db, envDefaults));
+  const familyStartAtMs = Number(settings.familyStartAt) > 0 ? Math.floor(Number(settings.familyStartAt)) : 0;
   const maskPublicEmail = Boolean(settings.maskPublicEmail);
   const maskPublicIp = Boolean(settings.maskPublicIp);
 
@@ -1020,7 +1026,7 @@ export async function buildMemberDetailPayload(
     cycleResetDay: settings.cycleResetDay,
   });
 
-  const earliestGroupWin = Math.min(todayWin.startMs, weeklyWin.startMs, cycleWin.startMs, win.startMs, now - 8 * DAY_MS);
+  const earliestGroupWin = Math.max(familyStartAtMs || 0, Math.min(todayWin.startMs, weeklyWin.startMs, cycleWin.startMs, win.startMs, now - 8 * DAY_MS));
   const latestGroupWin = Math.max(win.endMs, now + HOUR_MS);
   const effectiveMin = resolveEffectiveMinClientVersion(settings.minClientVersion);
 
@@ -1079,6 +1085,7 @@ export async function buildMemberDetailPayload(
   let groupCycleUsd = 0;
   let groupPeriodUsd = 0;
   for (const gr of groupRows || []) {
+    if (familyStartAtMs && Number(gr.bucket_hour_ms) < familyStartAtMs) continue;
     if (!activeIdSet.has(gr.member_id)) continue;
     const u = computeBucketUsdServer(gr, settings);
     if (gr.bucket_hour_ms >= todayWin.startMs) groupTodayUsd += u;
@@ -1093,7 +1100,7 @@ export async function buildMemberDetailPayload(
 
   const offsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60 * 1000;
   const sevenDaysStart = weeklyWin.startMs;
-  const queryStart = Math.min(win.startMs, sevenDaysStart, now - 24 * HOUR_MS);
+  const queryStart = Math.max(familyStartAtMs || 0, Math.min(win.startMs, sevenDaysStart, now - 24 * HOUR_MS));
   const rows = memberAllRows.filter((r) => r.bucket_hour_ms >= queryStart && r.bucket_hour_ms <= latestGroupWin);
 
   const curHour = Math.floor(now / HOUR_MS) * HOUR_MS;

@@ -6,11 +6,12 @@ import { dirname, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic as writeCoreJsonAtomic } from '../../core/src/fs-json.mjs';
 import {
   AGY_FAMILY_VERSION, bucketFingerprint, bucketKey, buildSyncPayload, decodeInviteInput, fetchMemberIdentity, getOrCreateSharedDeviceId,
-  hasLocalHostedConversationDbs, listMasterConfigs, normalizeSha256Hex, pruneQuotaCacheAccounts, pushSyncPayload, readRecentCliSession, removeQuotaProfile, sameBoardUrl, toHourBucketMs,
+  hasLocalHostedConversationDbs, listMasterConfigs, normalizeSha256Hex, pruneQuotaCacheAccounts, pushSyncPayload, sameBoardUrl, toHourBucketMs,
 } from '../../core/src/index.mjs';
 
 import { captureUnconfirmed, pruneReplayRecords, reconcileReplayTotals } from './replay-totals.mjs';
 import { cancelPendingSync, pendingScope, withClientConfigLock } from './pending-sync.mjs';
+import { readAgyLoginStatus } from '../../core/src/account-windows.mjs';
 
 const MEMBERSHIP_STATE_REL_RE = /^memberships\/[a-zA-Z0-9_-]{1,64}$/;
 
@@ -79,6 +80,9 @@ function normalizeMembershipEntry(raw, { fallbackDeviceId = '', defaultId = 'pri
   }
   if (raw.usageSince !== undefined) {
     entry.usageSince = normalizeUsageSince(raw.usageSince);
+  }
+  if (raw.familyStartAt !== undefined) {
+    entry.familyStartAt = normalizeUsageSince(raw.familyStartAt);
   }
   if (raw.joinedAt !== undefined) {
     entry.joinedAt = raw.joinedAt;
@@ -379,37 +383,12 @@ function pruneDepartedQuotaAuth(home, departedHashes = []) {
       // Ignore unreadable master config.
     }
     const toRemove = [...cleanDeparted].filter((emailHash) => !keep.has(emailHash));
-    for (const emailHash of toRemove) {
-      try {
-        removeQuotaProfile({ home, emailHash });
-      } catch {
-        // Best-effort cleanup when quota-profiles lock is busy; never clobber an active reference or fail leave.
-      }
-    }
     if (toRemove.length > 0) {
       try {
         pruneQuotaCacheAccounts({ home, emailHashes: toRemove });
       } catch {
         // Best-effort cleanup of departed quota-cache entries.
       }
-    }
-    const authPath = join(clientConfigDir(home), 'family-quota-auth.json');
-    const saved = readJsonSafe(authPath);
-    if (!saved || typeof saved !== 'object' || !saved.accounts || typeof saved.accounts !== 'object') return;
-    let changed = false;
-    const nextAccounts = { ...saved.accounts };
-    for (const h of cleanDeparted) {
-      if (keep.has(h)) continue;
-      if (Object.prototype.hasOwnProperty.call(nextAccounts, h)) {
-        delete nextAccounts[h];
-        changed = true;
-      }
-    }
-    if (!changed) return;
-    if (Object.keys(nextAccounts).length === 0) {
-      rmSync(authPath, { force: true });
-    } else {
-      writeJsonAtomic(authPath, { ...saved, accounts: nextAccounts }, 0o600);
     }
   });
 }
@@ -638,6 +617,14 @@ export async function joinFamilyBoard(
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: initialState.deviceId });
   const identity = await fetchMemberIdentity({ ...invite, deviceId, fetchFn });
   const incomingHash = normalizeSha256Hex(identity.expectedEmailHash);
+  if (!incomingHash) throw new Error('该邀请码没有绑定家庭邮箱，已拒绝加入。请让管理员重新发送带 --email 的邀请码。');
+  const account = await readAgyLoginStatus({ home });
+  if (!account.ok || !account.emailHash) {
+    throw new Error('无法确认当前 AGY 账号。请先在官方客户端登录，再重试加入。');
+  }
+  if (normalizeSha256Hex(account.emailHash) !== incomingHash) {
+    throw new Error(`当前 AGY 账号与邀请码绑定邮箱不一致（当前 ${account.maskedEmail || '未显示'}）。请切换到管理员绑定的账号后重试。`);
+  }
 
   // Pre-resolve legacy memberId for any same-board membership missing memberId BEFORE taking the config lock.
   const resolvedLegacyIds = new Map();
@@ -697,6 +684,8 @@ export async function joinFamilyBoard(
       const conflictIds = new Set(crossBoardConflicts.map((c) => c.id));
       const nextUsageSince =
         identity.usageSince !== undefined ? normalizeUsageSince(identity.usageSince) : normalizeUsageSince(target.usageSince);
+      const nextFamilyStartAt =
+        identity.familyStartAt !== undefined ? normalizeUsageSince(identity.familyStartAt) : normalizeUsageSince(target.familyStartAt);
       const inheritedTrust =
         target.trustHostedSources !== undefined
           ? Boolean(target.trustHostedSources)
@@ -714,6 +703,7 @@ export async function joinFamilyBoard(
         memberName: identity.memberName || invite.memberName || target.memberName || '',
         expectedEmailHash: incomingHash,
         usageSince: nextUsageSince,
+        familyStartAt: nextFamilyStartAt,
         viewKey: invite.viewKey || (isSameMember ? target.viewKey : '') || '',
         boardTitle: invite.boardTitle || target.boardTitle || '',
         joinedAt: now,
@@ -788,6 +778,7 @@ export async function joinFamilyBoard(
       memberName: identity.memberName || invite.memberName || '',
       expectedEmailHash: incomingHash,
       usageSince: identity.usageSince !== undefined ? normalizeUsageSince(identity.usageSince) : null,
+      familyStartAt: identity.familyStartAt !== undefined ? normalizeUsageSince(identity.familyStartAt) : null,
       viewKey: invite.viewKey || '',
       boardTitle: invite.boardTitle || '',
       joinedAt: now,
@@ -860,12 +851,19 @@ export async function refreshSyncBinding(cfg, home, deviceId, fetchFn) {
     identity.usageSince !== undefined ? normalizeUsageSince(identity.usageSince) : current.usageSince;
   const usageSinceChanged =
     identity.usageSince !== undefined && normalizeUsageSince(current.usageSince) !== nextUsageSince;
-  if (expected !== previous || !current.memberId || usageSinceChanged) {
+  const nextFamilyStartAt = identity.familyStartAt !== undefined ? normalizeUsageSince(identity.familyStartAt) : normalizeUsageSince(current.familyStartAt);
+  const familyStartChanged = identity.familyStartAt !== undefined && normalizeUsageSince(current.familyStartAt) !== nextFamilyStartAt;
+  if (expected !== previous || !current.memberId || usageSinceChanged || familyStartChanged) {
     const dir = resolveMembershipStateDir(home, current);
-    if (expected !== previous) rmSync(join(dir, 'replay-totals.json'), { force: true });
-    if (previous && expected !== previous) {
+    if (expected !== previous || familyStartChanged) rmSync(join(dir, 'replay-totals.json'), { force: true });
+    if ((previous && expected !== previous) || familyStartChanged) {
+      // Rebuild the local delta baseline when the administrator changes the
+      // family start time. This makes historical records eligible for a fresh
+      // server-side recomputation without deleting the source databases.
       rmSync(join(dir, 'account-ledger.json'), { force: true });
       rmSync(join(dir, 'synced-hashes.json'), { force: true });
+      rmSync(join(dir, 'last-payload.json'), { force: true });
+      rmSync(join(dir, 'last-result.json'), { force: true });
     }
     if (usageSinceChanged) {
       reconcileUsageSinceState(dir, current.usageSince, nextUsageSince);
@@ -874,6 +872,7 @@ export async function refreshSyncBinding(cfg, home, deviceId, fetchFn) {
       memberId: identity.memberId,
       expectedEmailHash: expected,
       ...(identity.usageSince !== undefined ? { usageSince: nextUsageSince } : {}),
+      ...(identity.familyStartAt !== undefined ? { familyStartAt: nextFamilyStartAt } : {}),
     };
     updateMembershipRecord(home, current, patch);
   }
@@ -881,6 +880,7 @@ export async function refreshSyncBinding(cfg, home, deviceId, fetchFn) {
     memberId: identity.memberId,
     expectedEmailHash: expected,
     ...(identity.usageSince !== undefined ? { usageSince: nextUsageSince } : {}),
+    ...(identity.familyStartAt !== undefined ? { familyStartAt: nextFamilyStartAt } : {}),
   });
 }
 
@@ -897,14 +897,11 @@ function hasUnconfirmedReplayPending(dir) {
   return false;
 }
 
-// Avoid doubling request volume on every periodic sync: only preflight /api/auth/me when the
-// client has no memberId yet, has an unconfirmed retry/diverged journal, or believes it is unbound while local hosted DBs exist.
+// Refresh the board binding on each normal sync so administrator changes to
+// familyStartAt reach the client without a separate compatibility mechanism.
+// The response is metadata-only and contains no AGY credentials.
 export async function maybeRefreshSyncBinding(cfg, home, deviceId, fetchFn) {
   if (!cfg?.url || !cfg?.token) return;
-  const hasBinding = Boolean(normalizeSha256Hex(cfg.expectedEmailHash));
-  const dir = resolveMembershipStateDir(home, cfg);
-  const replayPending = hasUnconfirmedReplayPending(dir);
-  if (!replayPending && cfg.memberId && (hasBinding || !hasLocalHostedConversationDbs(home))) return;
   await refreshSyncBinding(cfg, home, deviceId, fetchFn);
 }
 
@@ -1258,7 +1255,6 @@ export async function stageLocalTurnSnapshot({
     stateDir: dir,
     ...(now !== undefined ? { now } : {}),
     refreshPersonalQuota: false,
-    freshSystemCredential: false,
     persistCache: false,
   });
 
@@ -1275,8 +1271,7 @@ export async function stageLocalTurnSnapshot({
   const canReplay = !binding || (payload.account?.status === 'verified' && payload.account.emailHash === binding);
   if (!canReplay) {
     // Never mutate `account-ledger.json` or stage buckets during throttled non-replayable scans:
-    // if `active-account.json` held stale CLI evidence (`agy-login` / `windows-credential`), writing
-    // `excluded` prematurely before `runSyncOnce` refreshes live CLI login would permanently zero out family turns.
+    // Do not mutate the account ledger during a non-replayable account mismatch scan.
     return { staged: false, regressionDetected: false, forceImmediate: false };
   }
 
@@ -1288,39 +1283,8 @@ export async function stageLocalTurnSnapshot({
     (bucket) => !expired.has(bucketKey(bucket)) && !(excludeOrca && bucket.source === 'orca'),
   );
 
-  // Under bound mode, every newly staged bucket must be surface-verified (`verifiedBucketKeys`), and any
-  // changed `cli` bucket must come from live hook/statusLine or direct CLI token file evidence (never a
-  // cached `agy-login` / `windows-credential` entry that could lag behind an `agy login` switch).
-  if (binding) {
-    const allFreshVerified = fresh.every((b) => Boolean(verifiedBucketKeys?.has(bucketKey(b))));
-    if (!allFreshVerified) {
-      return { staged: false, regressionDetected: false, forceImmediate: false };
-    }
-    const cliSource = String(detectedAccount?.cliSource || '');
-    const liveCliSession = readRecentCliSession({ home, ...(now !== undefined ? { now } : {}) });
-    const hasLiveVerifiedCli =
-      detectedAccount?.bySource?.cli === binding &&
-      (cliSource === 'cli-token' ||
-        (liveCliSession?.emailHash === binding &&
-          (liveCliSession.source === 'statusline' || liveCliSession.source === 'hook')));
-    const hasCliDelta =
-      fresh.some((b) => b.source === 'cli') ||
-      Object.entries(nextAccountLedger?.lastRaw || {}).some(([k, v]) => {
-        if (k.split('|', 2)[1] !== 'cli') return false;
-        const prev = prevLedger?.lastRaw?.[k];
-        return (
-          !prev ||
-          v.in !== prev.in ||
-          v.out !== prev.out ||
-          v.cache !== prev.cache ||
-          v.think !== prev.think ||
-          v.steps !== prev.steps
-        );
-      });
-    if (hasCliDelta && !hasLiveVerifiedCli) {
-      return { staged: false, regressionDetected: false, forceImmediate: false };
-    }
-  }
+  // Account attribution is determined by local account-windows.json. No AGY
+  // credential or integration state is consulted here.
 
   if (nextAccountLedger) {
     writeJsonAtomic(accountLedgerPath, nextAccountLedger, 0o600);

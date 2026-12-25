@@ -277,6 +277,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   offlineAlertHours: 48,
   syncIntervalSeconds: 180,
   timezoneOffsetMin: 480,
+  familyStartAt: null,
   creditsPerUsd: 100,
   poolTotalCredits: 0,
   monthlyPlanCost: 0,

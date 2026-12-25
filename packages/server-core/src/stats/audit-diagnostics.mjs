@@ -310,8 +310,8 @@ export async function buildAdminAuditDiagnostics(
       const hrs = Math.max(1, Math.floor(offlineMs / HOUR_MS));
       statusLabelZh = `离线 ${hrs}h`;
       statusLabelEn = `Offline ${hrs}h`;
-      reasonZh = `已超过 ${hrs} 小时未上报，可能关闭了 hook 或换到未装同步端的设备`;
-      reasonEn = `No sync for ${hrs}h; hook may be disabled or using an unenrolled device`;
+      reasonZh = `已超过 ${hrs} 小时未上报，可能停止同步或换到未登记设备`;
+      reasonEn = `No sync for ${hrs}h; sync may have stopped or an unenrolled device may be in use`;
     } else if (isRecentlyOnline && cycleUsd < 0.01 && hasGapWarning) {
       status = flags7d > 0 ? 'alert' : 'ghost';
       riskScore += 40;

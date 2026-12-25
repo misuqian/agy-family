@@ -105,7 +105,7 @@ function isSubscriptionQuotaRowNoOp(existingRow, scope, memberId, norm) {
 export async function handleSyncRoute({ request, path, now, ctx }) {
   const { db, publicBaseUrl, envDefaults, fetchFn, auth } = ctx;
 
-  // Lightweight Member Lock & Quota Status Check (Bearer member token, used by IDE/App/CLI PreInvocation hook)
+  // Lightweight Member Lock & Quota Status Check (Bearer member token, used by clients to read current lock/quota status)
   if (request.method === 'GET' && path === '/api/member/status') {
     const statusClientIp = extractClientIp(request);
     const statusBlocked = await auth.checkRateLimit('sync-auth', statusClientIp, now);
@@ -326,6 +326,8 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         ? Math.floor(Number(member.usage_since))
         : null;
     const memberFloorHour = memberUsageSince !== null ? Math.floor(memberUsageSince / 3_600_000) * 3_600_000 : null;
+    const familyStartAt = Number(settings.familyStartAt) > 0 ? Math.floor(Number(settings.familyStartAt)) : null;
+    const familyFloorHour = familyStartAt !== null ? Math.floor(familyStartAt / 3_600_000) * 3_600_000 : null;
     const skippedBeforeUsageSinceIndexes = [];
     const normalizedBuckets = [];
     const unknownModelsSeen = new Set();
@@ -342,7 +344,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       const hourMs = Math.floor(Number(b.hourMs));
       if (!Number.isFinite(hourMs) || hourMs < minAllowedTs || hourMs > maxAllowedTs) continue;
       const normalizedHour = Math.floor(hourMs / 3_600_000) * 3_600_000;
-      if (memberFloorHour !== null && normalizedHour < memberFloorHour) {
+      if ((familyFloorHour !== null && normalizedHour < familyFloorHour) || (memberFloorHour !== null && normalizedHour < memberFloorHour)) {
         skippedBeforeUsageSinceIndexes.push(index);
         continue;
       }
@@ -1089,7 +1091,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       }
     }
 
-    // Detect locked member bypassing local client PreInvocation hook (3-min grace after lock activation)
+    // Detect locked member bypassing local client lock check (3-min grace after lock activation)
     let lockBypassSummary = '';
     if (
       accountStatus !== 'mismatch' &&
@@ -1159,7 +1161,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           [member.id, deviceId, now - 6 * 3_600_000],
         );
         if (!recentBypass) {
-          lockBypassSummary = `${member.name} 的设备 #${deviceId.slice(-4)} 在处于「${bypassKindLabel}」状态期间仍新增消费（+${addedSteps} 轮 / +$${roundUsd(addedUsd).toFixed(2)}），疑似手动禁用/删除了本地 Hook 绕过客户端锁定，或通过未安装 Hook 的入口继续使用。`;
+          lockBypassSummary = `${member.name} 的设备 #${deviceId.slice(-4)} 在处于「${bypassKindLabel}」状态期间仍新增消费（+${addedSteps} 轮 / +$${roundUsd(addedUsd).toFixed(2)}），疑似绕过本地客户端锁定，或通过未登记入口继续使用。`;
           writeStmts.push({
             sql: 'INSERT INTO integrity_events (id, member_id, member_name, device_id, kind, severity, summary, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             params: [
@@ -1535,6 +1537,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         name: member.name,
         role: member.role === 'manager' ? 'manager' : 'member',
         usageSince: memberUsageSince,
+        familyStartAt: Number(settings.familyStartAt) > 0 ? Math.floor(Number(settings.familyStartAt)) : null,
         expectedEmailHash,
         accountBound: Boolean(expectedEmailHash),
         accountStatus,

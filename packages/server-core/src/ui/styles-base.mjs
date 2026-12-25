@@ -1692,6 +1692,12 @@ export const STYLES_BASE = `  :root {
     text-align: right;
     margin-left: auto;
   }
+  #heroTokenRate {
+    font-size: 11px;
+    line-height: 1.35;
+    text-align: right;
+    margin-left: auto;
+  }
   #kpiMasterMeta {
     display: inline-flex;
     align-items: center;

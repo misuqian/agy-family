@@ -287,8 +287,8 @@ function describeIntegrityEvent(ev) {
       tagEn: 'Lock bypassed',
       titleZh: '被锁定成员绕过客户端拦截继续使用',
       titleEn: 'Locked member bypassed client block',
-      fallbackZh: '该成员在锁定期间仍有新增消费上报，疑似手动禁用了本地 Hook 或通过未安装 Hook 的客户端继续消耗共享额度。',
-      fallbackEn: 'Member reported fresh usage while locked; likely disabled local hooks or used an unhooked client.',
+      fallbackZh: '该成员在锁定期间仍有新增消费上报，疑似绕过了本地客户端锁定或通过未登记客户端继续消耗共享额度。',
+      fallbackEn: 'Member reported fresh usage while locked; likely bypassed the local client lock or used an unenrolled client.',
     },
   };
   const info = catalog[kind] || {
@@ -1651,6 +1651,23 @@ function renderBoard(d, opts) {
       };
   document.getElementById('heroEyebrow').textContent = periodNames[d.period] || t('heroSpend');
   const mq = d.masterSubscriptionQuota || null;
+  const tokenRateEl = document.getElementById('heroTokenRate');
+  const tokenRate = d.tokenSpeedPrediction || {};
+  if (tokenRateEl) {
+    const rate = Number(tokenRate.tokensPerSecond);
+    if (Number.isFinite(rate) && rate > 0) {
+      const rateLabel = rate >= 10 ? rate.toFixed(0) : rate.toFixed(1);
+      const hourLabel = fmtTok(tokenRate.tokensPerHour || 0);
+      const staleLabel = tokenRate.stale ? (lang === 'zh' ? ' · 旧样本' : ' · stale') : '';
+      tokenRateEl.textContent = (lang === 'zh' ? '≈ ' : '≈ ') + rateLabel + ' tok/s · ' + hourLabel + (lang === 'zh' ? '/小时' : '/h') + staleLabel;
+      tokenRateEl.title = lang === 'zh'
+        ? '基于已聚合小时用量的 Token 速度估算，不是实时网络吞吐。若保持当前速度，24 小时约 ' + fmtTok(tokenRate.projectedTokens24h || 0) + ' Token。'
+        : 'Estimated token throughput from aggregated hourly usage, not live network throughput. At this pace, about ' + fmtTok(tokenRate.projectedTokens24h || 0) + ' tokens per day.';
+    } else {
+      tokenRateEl.textContent = '';
+      tokenRateEl.title = '';
+    }
+  }
   const pickNextReset = (aAt, aIn, bAt, bIn) => {
     const cands = [];
     if (aAt && Number(aIn) > 0) cands.push({ resetAt: Number(aAt), resetInMs: Number(aIn) });

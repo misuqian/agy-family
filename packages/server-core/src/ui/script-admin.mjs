@@ -15,6 +15,23 @@ async function adminReq(path, opts = {}) {
   return json;
 }
 
+function fmtFamilyStartAtInput(ms) {
+  const n = Number(ms) || 0;
+  if (!n) return '';
+  const d = new Date(n + 8 * 60 * 60 * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (v) => String(v).padStart(2, '0');
+  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + 'T' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
+}
+
+function parseFamilyStartAtInput(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return null;
+  const m = v.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+  if (!m) return null;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) - 8 * 60 * 60 * 1000;
+}
+
 function showInvite(uri, name) {
   latestInviteUri = uri;
   const cliOneLiner = 'npm i -g agy-family && agy-family join "' + uri + '"';
@@ -104,6 +121,8 @@ async function loadAdmin() {
   updateAdminHeaderTitle();
 
   document.getElementById('setBoardTitle').value = data.settings.boardTitle || '';
+  const familyStartInput = document.getElementById('setFamilyStartAt');
+  if (familyStartInput) familyStartInput.value = fmtFamilyStartAtInput(data.settings.familyStartAt);
   const oqaSel = document.getElementById('setOverQuotaAction');
   if (oqaSel) oqaSel.value = ['auto-lock', 'manual-lock', 'notify'].includes(data.settings.overQuotaAction) ? data.settings.overQuotaAction : 'notify';
   const fullSyncChk = document.getElementById('setAutoLockRequireFullSync');
@@ -2954,13 +2973,12 @@ function showQuotaRefresh(state) {
   let message = status[stage] || '';
   if (stage === 'failed') {
     if (reason === 'agy-not-found') message = zh ? '未找到 agy，请检查 IDE 安装及 AGY_BIN 路径。' : 'Check the IDE installation and AGY_BIN path.';
-    else if (reason === 'no-cli-login') message = zh ? '请在主号电脑上运行 agy-family login 登录。' : 'Run agy-family login on the manager device.';
-    else if (reason === 'profile-expired') message = zh ? '主号独立授权已过期，请在主号电脑上运行 agy-family login 重新授权。' : 'The saved sign-in expired. Run agy-family login on the manager device.';
-    else if (reason === 'profile-unavailable') message = zh ? '暂时无法读取主号独立授权，请在主号电脑上检查 agy-family login --status。' : 'Check agy-family login --status on the manager device.';
+    else if (reason === 'no-cli-login') message = zh ? '请在主号电脑上确认官方 agy 已登录，然后运行 agy-family account check。' : 'Confirm the official agy client is signed in, then run agy-family account check.';
+    else if (reason === 'profile-expired' || reason === 'profile-unavailable') message = zh ? '请在主号电脑上运行 agy-family account check，并确认官方 agy 已登录。' : 'Run agy-family account check on the manager device and confirm the official agy client is signed in.';
     else if (reason === 'rate-limited') message = zh ? '请求过于频繁，请稍后重试。' : 'Too many requests. Try again later.';
     else if (reason === 'empty-quota' || reason === 'no-new-data') message = zh ? '未收到有效的新读数，已保留之前的额度和时间。' : 'No new readings. Previous values and timestamps were retained.';
     else if (reason === 'upload-failed') message = zh ? '已查询额度，但未能上传。请检查主号绑定和看板连接。' : 'Upload failed. Check the manager binding and board connection.';
-    else if (['email-unknown','account-mismatch','account-changed'].includes(reason)) message = zh ? '请核对主号绑定。想保留当前登录，可在主号电脑上运行 agy-family login 单独授权主号。' : 'Check the binding. To keep the current session, run agy-family login on the manager device and choose the bound account.';
+    else if (['email-unknown','account-mismatch','account-changed'].includes(reason)) message = zh ? '请在主号电脑上运行 agy-family account check，核对当前账号与绑定邮箱。' : 'Run agy-family account check on the manager device and verify the bound email.';
     else if (['subscription-required','forbidden'].includes(reason)) message = zh ? 'Google 未确认额度权限。请在官方客户端核对套餐。' : 'Check the subscription in Antigravity. Google denied quota access.';
     else if (['unknown-version','old-version','identity-unsupported'].includes(reason)) message = zh ? '请更新 IDE 或使用 agy 1.5.28 及以上版本。' : 'Update the IDE or use agy 1.5.28 or later.';
     else message = zh ? '未能更新，请在主号设备上检查额度。' : 'Refresh failed. Check quota on the manager device.';

@@ -15,12 +15,7 @@ export function quotaWindowProblem(quota, id) {
 
 // Origin describes how a measurement was obtained. Account verification is server-owned.
 export const QUOTA_SOURCES = Object.freeze([
-  'agy-family-statusline',
   'agy-usage',
-  'agy-profile-usage',
-  'agy-profile-statusline',
-  'agy-bar-cache',
-  'cloud-code',
 ]);
 
 export function normalizeQuotaSource(source) {

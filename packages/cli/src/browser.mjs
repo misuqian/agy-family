@@ -1,10 +1,13 @@
 // Cross-platform system browser launcher with strict URL validation.
-// Uses synchronous `spawnSync` so short-lived PreInvocation hooks wait for the OS shell
+// Uses synchronous `spawnSync` so short-lived browser launches wait for the OS shell
 // to hand off the URL before exiting (avoiding Windows Job Object process-tree teardown
 // that kills slow async PowerShell children mid-startup).
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { resolvePowerShellBinary } from '../../core/src/index.mjs';
+
+function resolvePowerShellBinary({ env = process.env } = {}) {
+  return env.POWERSHELL || env.PWSH || (process.platform === 'win32' ? 'powershell.exe' : '');
+}
 
 export function validateBrowserUrl(rawUrl) {
   const s = String(rawUrl || '').trim();

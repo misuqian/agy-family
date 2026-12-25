@@ -465,6 +465,9 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       );
     }
     const emailParsed = await parseMemberEmailInput(body.email);
+    if (emailParsed.action !== 'set' || !emailParsed.hash) {
+      return adminJsonRes({ error: '邀请成员必须填写绑定 Google 邮箱，不能创建未绑定邮箱的邀请码。' }, 400);
+    }
     const expectedEmailHash = emailParsed.action === 'set' ? emailParsed.hash : null;
     const emailHint = emailParsed.action === 'set' ? emailParsed.hint : null;
     const emailAddress = emailParsed.action === 'set' ? emailParsed.email : null;
@@ -1083,6 +1086,11 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     }
     if (body && body.syncIntervalSeconds !== undefined) {
       body.syncIntervalSeconds = clampSyncIntervalSeconds(body.syncIntervalSeconds);
+    }
+    if (body && body.familyStartAt !== undefined) {
+      const parsedStart = parseUsageSinceInput(body.familyStartAt, { timezoneOffsetMin: 480, now });
+      if (parsedStart.error) return adminJsonRes({ error: parsedStart.error }, 400);
+      body.familyStartAt = parsedStart.provided ? parsedStart.value : null;
     }
     if (body && body.minClientVersion !== undefined) {
       const normalizedMin = normalizeMinClientVersionSetting(body.minClientVersion);

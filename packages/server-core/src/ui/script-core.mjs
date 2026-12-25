@@ -48,7 +48,7 @@ const I18N = {
     quotaPctLbl: '配额比例 (%)',
     quotaPctGeminiLbl: 'Gemini 池份额 (%)', quotaPct3pLbl: 'Claude / 第三方池份额 (%)',
     poolQuotaPh: '留空沿用总份额 · 0 = 不分配该池', poolQuotaNote: '仅订阅模式（Gemini / Claude 周池分开核算）生效，每个池单独合计 100%。',
-    emailLbl: '家庭组 Google 邮箱（选填 · 默认在看板展示，可在规则中开启脱敏遮挡；切其他号自动免计）',
+    emailLbl: '家庭组 Google 邮箱（必填 · 切换到其他账号自动免计）',
     acctVerified: '✓ 家庭组号', acctMismatch: '非家庭组号 · 免计', acctPending: '待核验',
     genInvite: '创建成员并生成邀请码', memberList: '已添加成员',
     masterQuotaHead: '订阅额度与采集时间', clearMasterQuota: '清除记录',
@@ -79,8 +79,9 @@ const I18N = {
     unlimitedPoolDesc: '照常统计用量，但不判超额、不提醒、不自动锁（独立费用上限仍生效）', unlimitedTag: '不限量',
     warnPct: '份额预警比例 (%)', offlineHrs: '离线判定 (h)',
     syncIntervalLbl: '组员同步间隔',
+    familyStartAtLbl: '家庭组统计起始时间', familyStartAtHint: '统一按 UTC+8（北京时间）输入，历史用量会按此时间重新计算。',
     syncIntervalHintLbl: '同步说明',
-    syncIntervalHint: 'Stop hook 与 sync --watch 共用（最低 15 秒）。用量和订阅额度同一次上传，未同步前默认 180 秒。',
+    syncIntervalHint: 'Stop Hook 触发本地统计与上报，手动 sync --watch 也使用该间隔。失败重试同样受节流，未同步前默认 180 秒。',
     tzLbl: '统计时区',
     viewKeyLbl: '家庭组查看密码（留空则公开，新邀请码自动携带）',
     minClientVerLbl: '最低客户端版本门禁（可选择版本、输入筛选，或跟随最新）',
@@ -123,7 +124,7 @@ const I18N = {
     quotaPctLbl: 'Quota share (%)',
     quotaPctGeminiLbl: 'Gemini pool share (%)', quotaPct3pLbl: 'Claude / 3rd-party pool share (%)',
     poolQuotaPh: 'Blank = inherit overall share · 0 = disable pool', poolQuotaNote: 'Subscription mode only (Gemini / Claude weekly pools); each pool sums to 100% on its own.',
-    emailLbl: 'Family Google email (optional · shown on board unless masking is enabled; skips non-family accounts)',
+    emailLbl: 'Family Google email (required · non-family accounts are skipped)',
     acctVerified: '✓ Family acct', acctMismatch: 'Other acct · paused', acctPending: 'Acct pending',
     genInvite: 'Add member & generate invite', memberList: 'Current members',
     masterQuotaHead: 'Subscription quota and last readings', clearMasterQuota: 'Clear',
@@ -154,8 +155,9 @@ const I18N = {
     unlimitedPoolDesc: 'Usage is still tracked, but never flagged over, alerted or auto-locked (explicit USD caps still apply)', unlimitedTag: 'Unlimited',
     warnPct: 'Share warn %', offlineHrs: 'Offline hours',
     syncIntervalLbl: 'Sync interval',
+    familyStartAtLbl: 'Family statistics start time', familyStartAtHint: 'Enter in UTC+8. Historical usage is recalculated from this time.',
     syncIntervalHintLbl: 'Sync interval',
-    syncIntervalHint: 'Shared by Stop hook and sync --watch (min 15s). Usage and quota upload together; 180s until synced.',
+    syncIntervalHint: 'Stop Hooks trigger local scans and uploads. Manual sync --watch uses this interval too, and failed retries are throttled. 180s until the first sync.',
     tzLbl: 'Timezone',
     viewKeyLbl: 'Family group view key (optional; auto-carried in new invites)',
     minClientVerLbl: 'Minimum client version gate (pick version, type to filter, or follow latest)',
@@ -482,10 +484,7 @@ function quotaWindowInfo(mq, key) {
   const zh = lang === 'zh';
   const origin = mq.windowSource?.[key] || mq.source;
   const source = ({
-    'agy-usage': 'agy usage', 'agy-family-statusline': 'agy statusLine', 'agy-bar-cache': 'agy-bar',
-    'agy-profile-usage': zh ? '独立授权 · 手动刷新' : 'Saved login · On demand',
-    'agy-profile-statusline': zh ? '独立授权 · 自动同步' : 'Saved login · Automatic',
-    'cloud-code': 'Cloud Code', manual: zh ? '手动录入' : 'Manual',
+    'agy-usage': 'agy usage', manual: zh ? '手动录入' : 'Manual',
   })[origin] || (zh ? '家庭组同步' : 'Family sync');
   const observed = mq.windowObservedAt?.[key] || mq.observedAt;
   const stale = mq.windowStale?.[key] ?? mq.stale;
@@ -551,7 +550,7 @@ function applyI18n() {
   if (updLine) {
     updLine.title = lang === 'zh'
       ? '页面最后拉取时间（成员端数据按「配额与规则」中的同步间隔上报）'
-      : 'Last board refresh time (member devices upload on the configured sync interval)';
+      : 'Last board refresh time (members upload from Stop Hooks or a manually started sync --watch)';
   }
   const minVerEl = document.getElementById('setMinClientVer');
   if (minVerEl) {

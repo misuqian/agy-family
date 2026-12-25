@@ -1,4 +1,4 @@
-// Stop hooks may run in different processes. A single durable row coalesces turns;
+// Sync workers may run in different processes. A single durable row coalesces turns;
 // acknowledging its revision can never delete a turn queued during an upload.
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -201,7 +201,7 @@ export function wakePendingSync({
   }
 
   const targetMembershipId = membershipId || (cfg?.id ? String(cfg.id) : '');
-  // Single atomic transaction for enqueue + worker lease check/spawn (halves SQLite lock round-trips on Stop hook).
+  // Single atomic transaction for enqueue + worker lease check/spawn.
   queue(home, enqueue, (db, existingRow) => {
     let row = existingRow;
     if (enqueue) {
@@ -216,7 +216,7 @@ export function wakePendingSync({
     }
     if (!row || row.scope !== scope || (row.lease_until > Date.now() && alive(row.pid))) return;
     const worker = randomUUID();
-    // If spawning fails the committed revision stays available on the next hook/CLI entry.
+    // If spawning fails the committed revision stays available on the next CLI entry.
     try {
       const spawnArgs = targetMembershipId
         ? [cliPath, 'drain-pending', worker, targetMembershipId]
