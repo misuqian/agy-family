@@ -7,7 +7,7 @@ import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { ARCHIVED_DEVICE_ID, resolveEffectiveMinClientVersion, runBatchRead } from '../http-utils.mjs';
 import { compareSemverStr } from '../quota-alerts.mjs';
 import { MAX_FAMILY_MEMBERS } from '../schema.mjs';
-import { deviceCoverageSql } from '../usage-coverage.mjs';
+import { familyUsageParams, familyUsageSql, deviceCoverageSql } from '../usage-coverage.mjs';
 import { sendDedupedAlert } from '../webhooks.mjs';
 import {
   buildPublicQuotaMultipliersSummary,
@@ -210,8 +210,8 @@ export async function buildBoardPayload(
       sql: 'SELECT id, name, role, color, quota_pct, quota_pct_gemini, quota_pct_3p, expected_email_hash, email_hint, email_address, last_account_status, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, last_seen_at, last_client_kind, last_client_version, lock_mode, lock_reason, lock_until, locked_at FROM members WHERE active = 1 ORDER BY created_at ASC',
     },
     {
-      sql: 'SELECT member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
-      params: [queryStart, queryEnd],
+      sql: `SELECT member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?`,
+      params: [...familyUsageParams(settings), queryStart, queryEnd],
     },
     {
       sql: 'SELECT member_id, device_id, kind, severity, detected_at FROM integrity_events WHERE detected_at >= ?',
@@ -372,7 +372,6 @@ export async function buildBoardPayload(
   const liveTodayUsdByMember = new Map();
 
   for (const b of buckets || []) {
-    if (familyStartAtMs && Number(b.bucket_hour_ms) < familyStartAtMs) continue;
     const memberObj = byMember.get(b.member_id) || null;
     if (memberObj) {
       let mBuckets = bucketsByMember.get(b.member_id);
@@ -391,7 +390,8 @@ export async function buildBoardPayload(
     const src = normalizeUsageSource(b.source);
     if (sourceFilter !== 'all' && src !== sourceFilter) continue;
 
-    const inHourly = hourlyMap.has(b.bucket_hour_ms);
+    const hourKey = Math.floor(b.bucket_hour_ms / HOUR_MS) * HOUR_MS;
+    const inHourly = hourlyMap.has(hourKey);
     const inTrend = b.bucket_hour_ms >= trendStartMs && b.bucket_hour_ms <= trendEndMs;
     const inCycle = b.bucket_hour_ms >= cycleInfo.cycleStartMs;
     const inPrev = b.bucket_hour_ms >= prevStartMs && b.bucket_hour_ms <= prevEndMs;
@@ -409,8 +409,8 @@ export async function buildBoardPayload(
     const modName = normalizeModelName(b.model);
     const savedUsd = estimateCacheSavedUsd({ model: modName, cacheRead: cached, ...rateLookupOpts });
 
-    if (hourlyMap.has(b.bucket_hour_ms)) {
-      const slot = hourlyMap.get(b.bucket_hour_ms);
+    if (inHourly) {
+      const slot = hourlyMap.get(hourKey);
       slot.usd = roundUsd(slot.usd + usd);
       slot.tokens += tok;
       slot.steps += steps;
@@ -1036,8 +1036,8 @@ export async function buildMemberDetailPayload(
     },
     { sql: 'SELECT * FROM subscription_quotas', optional: true },
     {
-      sql: 'SELECT member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
-      params: [earliestGroupWin, latestGroupWin],
+      sql: `SELECT member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?`,
+      params: [...familyUsageParams(settings), earliestGroupWin, latestGroupWin],
     },
     { sql: deviceCoverageSql, optional: true },
     { sql: 'SELECT * FROM quota_pool_changes', optional: true },
@@ -1085,7 +1085,6 @@ export async function buildMemberDetailPayload(
   let groupCycleUsd = 0;
   let groupPeriodUsd = 0;
   for (const gr of groupRows || []) {
-    if (familyStartAtMs && Number(gr.bucket_hour_ms) < familyStartAtMs) continue;
     if (!activeIdSet.has(gr.member_id)) continue;
     const u = computeBucketUsdServer(gr, settings);
     if (gr.bucket_hour_ms >= todayWin.startMs) groupTodayUsd += u;
@@ -1157,8 +1156,9 @@ export async function buildMemberDetailPayload(
     const modName = normalizeModelName(b.model);
     const savedUsd = estimateCacheSavedUsd({ model: modName, cacheRead: cached, ...detailRateOpts });
 
-    if (hourlyMap.has(b.bucket_hour_ms)) {
-      const slot = hourlyMap.get(b.bucket_hour_ms);
+    const hourKey = Math.floor(b.bucket_hour_ms / HOUR_MS) * HOUR_MS;
+    if (hourlyMap.has(hourKey)) {
+      const slot = hourlyMap.get(hourKey);
       slot.usd = roundUsd(slot.usd + usd);
       slot.tokens += tok;
       slot.steps += steps;

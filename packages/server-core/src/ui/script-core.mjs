@@ -1,6 +1,7 @@
 // Client i18n dictionary, reactive state, formatters, guide modal, skeleton, and fetchBoard.
 
 import { SERVER_VERSION } from '../http-utils.mjs';
+import { INSTALL_COMMAND } from '../../../core/src/invite.mjs';
 import { renderVersionReports } from './version-recovery.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { formatPendingWindow } from '../../../core/src/quota-display.mjs';
@@ -8,6 +9,7 @@ import { computeInverseQuotaAllocation } from '../weekly-snapshots.mjs';
 
 export function renderScriptCore({ serverVersion = SERVER_VERSION } = {}) {
   return `const __name = (target) => target;
+const INSTALL_COMMAND = ${JSON.stringify(INSTALL_COMMAND)};
 const DEFAULT_SERVER_VERSION = ${JSON.stringify(String(serverVersion || SERVER_VERSION).replace(/^v/i, '').trim())};
 const safeVersion = ${safeVersion.toString()};
 const renderVersionReports = ${renderVersionReports.toString()};
@@ -48,8 +50,8 @@ const I18N = {
     quotaPctLbl: '配额比例 (%)',
     quotaPctGeminiLbl: 'Gemini 池份额 (%)', quotaPct3pLbl: 'Claude / 第三方池份额 (%)',
     poolQuotaPh: '留空沿用总份额 · 0 = 不分配该池', poolQuotaNote: '仅订阅模式（Gemini / Claude 周池分开核算）生效，每个池单独合计 100%。',
-    emailLbl: '家庭组 Google 邮箱（必填 · 切换到其他账号自动免计）',
-    acctVerified: '✓ 家庭组号', acctMismatch: '非家庭组号 · 免计', acctPending: '待核验',
+    emailLbl: 'AGY 登录邮箱（必填，服务端保存绑定邮箱和哈希）',
+    acctVerified: '✓ AGY 账号匹配', acctMismatch: '非家庭组号 · 免计', acctPending: '待核验',
     genInvite: '创建成员并生成邀请码', memberList: '已添加成员',
     masterQuotaHead: '订阅额度与采集时间', clearMasterQuota: '清除记录',
     masterQuickSyncHead: '刷新订阅额度', requestQuotaRefresh: '请求主号刷新', copyCmd: '复制',
@@ -63,7 +65,7 @@ const I18N = {
     boardNameLbl: '家庭组看板名称', accessModeLbl: '看板访问权限',
     accessCliOnlyShort: '仅限成员登录',
     accessPublicShort: '公开只读',
-    overQuotaActionLbl: '超额客户端管控策略（IDE / App / CLI 生效）',
+    overQuotaActionLbl: '超额处理（需启用 AGY Hook）',
     policyNotifyTitle: '仅提醒通知',
     policyNotifyDesc: '超额发提醒，不自动拦截',
     policyAutoLockTitle: '超额自动锁',
@@ -73,20 +75,20 @@ const I18N = {
     recommendedTag: '推荐',
     autoLockFullSyncLbl: '用量同步核实后再自动锁定',
     autoLockFullSyncDesc: '仅限订阅模式。开启后，暂估超额只提醒，Gemini 和 Claude 分别核实。设备长期离线会推迟该池的自动锁定，不影响手动锁定和独立费用上限。',
-    overQuotaActionHint: '仅限家庭组绑定账号，管理员默认豁免。双池订阅中，单池超额只暂停该池。默认情况下，暂估超额且已上报用量较大时也会自动锁定，补传后若未超额则自动解除。绕过拦截继续消耗将触发 lock.bypassed 高危告警。',
+    overQuotaActionHint: '默认仅提醒。开启自动锁后，只有最近核验的 AGY 账号匹配绑定邮箱才会拦截，管理员默认豁免。单池超额时可手选另一池，自动选模或未知模型会暂停。已上报用量较大时，暂估超额也可能锁定，补传后若未超额，客户端下次同步解锁。锁定后仍有明显新增用量可能触发 lock.bypassed 高危告警。',
     maskEmailLbl: '页面邮箱脱敏', maskIpLbl: '页面 IP 脱敏',
     unlimitedPoolsLbl: '不限量周池（仅订阅模式）', unlimitedGeminiLbl: 'Gemini 周池不限量', unlimitedClaudeLbl: 'Claude / 第三方周池不限量',
     unlimitedPoolDesc: '照常统计用量，但不判超额、不提醒、不自动锁（独立费用上限仍生效）', unlimitedTag: '不限量',
     warnPct: '份额预警比例 (%)', offlineHrs: '离线判定 (h)',
-    syncIntervalLbl: '组员同步间隔',
-    familyStartAtLbl: '家庭组统计起始时间', familyStartAtHint: '统一按 UTC+8（北京时间）输入，历史用量会按此时间重新计算。',
+    syncIntervalLbl: '监控与静默同步间隔',
+    familyStartAtLbl: '家庭组统计起始时间', familyStartAtHint: '按北京时间填写。保存后，成员下次同步时会从此时间重新统计。留空取消家庭组起算限制。',
     syncIntervalHintLbl: '同步说明',
-    syncIntervalHint: 'Stop Hook 触发本地统计与上报，手动 sync --watch 也使用该间隔。失败重试同样受节流，未同步前默认 180 秒。',
+    syncIntervalHint: '此设置影响 sync --watch、普通静默同步和在线状态判定，不改变 Stop Hook 的上报间隔。每次 Stop 都在本地统计，首次触发、距上批满 5 分钟或新增参考费用达到家庭日预算的 1% 时，检查 AGY 账号并批量上报。',
     tzLbl: '统计时区',
     viewKeyLbl: '家庭组查看密码（留空则公开，新邀请码自动携带）',
-    minClientVerLbl: '最低客户端版本门禁（可选择版本、输入筛选，或跟随最新）',
+    minClientVerLbl: '最低客户端版本（可选，留空不限制）', triggerDeploy: '触发部署',
     notifySubhead: '群通知（Webhook）', webhookTypeLbl: '平台',
-    notifyIntro: '配置飞书、钉钉、企业微信、Telegram、Discord 或自定义 HTTPS Webhook，在成员配额预警/超额、主号周额度偏低、成员离线或触发防篡改告警时自动推送群通知。',
+    notifyIntro: '保存 Webhook 后，系统会向指定地址发送额度、离线及审计告警。通知可能包含成员名、部分设备标识和用量。请只填写可信地址。',
     saveNotify: '保存通知设置',
     integrityTitle: '防篡改审计与离线巡检', checkOffline: '立即检查离线', clearIntegrity: '清空记录',
     alertsTitle: '近期通知记录',
@@ -98,7 +100,7 @@ const I18N = {
     newMemberUsageSinceNowLbl: '仅从现在开始统计（拉新进组成员请勾选，避免计入入组前 31 天历史）',
     rotate: '重置码', del: '移除', saveMember: '保存', cancel: '取消',
     copyInvite: '复制邀请码', copied: '已复制', pausedTag: '已停用',
-    guideTitle: '30 秒加入家庭组（零隐私泄露）',
+    guideTitle: '加入家庭组',
   },
   en: {
     today: 'Today', week: '7 days', cycle: 'Cycle', days30: '30 days',
@@ -124,8 +126,8 @@ const I18N = {
     quotaPctLbl: 'Quota share (%)',
     quotaPctGeminiLbl: 'Gemini pool share (%)', quotaPct3pLbl: 'Claude / 3rd-party pool share (%)',
     poolQuotaPh: 'Blank = inherit overall share · 0 = disable pool', poolQuotaNote: 'Subscription mode only (Gemini / Claude weekly pools); each pool sums to 100% on its own.',
-    emailLbl: 'Family Google email (required · non-family accounts are skipped)',
-    acctVerified: '✓ Family acct', acctMismatch: 'Other acct · paused', acctPending: 'Acct pending',
+    emailLbl: 'AGY email (required, stored with its hash on the server)',
+    acctVerified: '✓ AGY account matches', acctMismatch: 'Other acct · paused', acctPending: 'Acct pending',
     genInvite: 'Add member & generate invite', memberList: 'Current members',
     masterQuotaHead: 'Subscription quota and last readings', clearMasterQuota: 'Clear',
     masterQuickSyncHead: 'Refresh quota', requestQuotaRefresh: 'Request refresh', copyCmd: 'Copy',
@@ -139,7 +141,7 @@ const I18N = {
     boardNameLbl: 'Board title', accessModeLbl: 'Board access',
     accessCliOnlyShort: 'Members only',
     accessPublicShort: 'Public read-only',
-    overQuotaActionLbl: 'Over-quota client enforcement (IDE / App / CLI)',
+    overQuotaActionLbl: 'Over-quota policy (requires AGY hooks)',
     policyNotifyTitle: 'Notify only',
     policyNotifyDesc: 'Alert on over-quota without blocking',
     policyAutoLockTitle: 'Auto-lock',
@@ -149,20 +151,20 @@ const I18N = {
     recommendedTag: 'Recommended',
     autoLockFullSyncLbl: 'Wait for usage sync before auto-locking',
     autoLockFullSyncDesc: 'Subscriptions only. Provisional overages trigger alerts only. Gemini and Claude are verified separately. Offline devices can delay a pool lock, but not manual locks or individual spending caps.',
-    overQuotaActionHint: 'Applies only to bound family accounts. Managers are exempt from auto-lock. Each subscription pool is enforced separately. By default, substantial reported usage can trigger a provisional lock that clears if later syncs bring usage under the limit. Bypassing enforcement raises a lock.bypassed alert.',
+    overQuotaActionHint: 'Notify only by default. Auto-lock checks the last verified AGY account against the bound email and exempts managers by default. If one pool is locked, explicitly select the other pool. Auto and unknown models pause. Substantial provisional usage can trigger a lock. If a backfill clears the overage, the next sync releases it. Significant new usage while locked may trigger a high-severity lock.bypassed alert.',
     maskEmailLbl: 'Mask emails on board', maskIpLbl: 'Mask IP addresses on board',
     unlimitedPoolsLbl: 'Unlimited weekly pools (subscription mode)', unlimitedGeminiLbl: 'Gemini weekly pool unlimited', unlimitedClaudeLbl: 'Claude / 3rd-party weekly pool unlimited',
     unlimitedPoolDesc: 'Usage is still tracked, but never flagged over, alerted or auto-locked (explicit USD caps still apply)', unlimitedTag: 'Unlimited',
     warnPct: 'Share warn %', offlineHrs: 'Offline hours',
-    syncIntervalLbl: 'Sync interval',
-    familyStartAtLbl: 'Family statistics start time', familyStartAtHint: 'Enter in UTC+8. Historical usage is recalculated from this time.',
+    syncIntervalLbl: 'Watch & quiet sync interval',
+    familyStartAtLbl: 'Family statistics start time', familyStartAtHint: 'Enter Beijing time. Members recalculate usage from this time on their next sync. Clear to remove the family cutoff.',
     syncIntervalHintLbl: 'Sync interval',
-    syncIntervalHint: 'Stop Hooks trigger local scans and uploads. Manual sync --watch uses this interval too, and failed retries are throttled. 180s until the first sync.',
+    syncIntervalHint: 'Controls sync --watch, ordinary quiet syncs and online status. Stop has a separate schedule. Each Stop scans locally. The first Stop, five minutes since the last batch or new estimated costs reaching 1% of the family daily budget triggers an AGY account check and upload.',
     tzLbl: 'Timezone',
     viewKeyLbl: 'Family group view key (optional; auto-carried in new invites)',
-    minClientVerLbl: 'Minimum client version gate (pick version, type to filter, or follow latest)',
+    minClientVerLbl: 'Minimum client version (optional, leave blank for no limit)', triggerDeploy: 'Trigger deployment',
     notifySubhead: 'Group notifications (Webhook)', webhookTypeLbl: 'Platform',
-    notifyIntro: 'Configure Feishu, DingTalk, WeCom, Telegram, Discord, or a custom HTTPS webhook to receive quota warnings, low master quota alerts, offline reminders, and integrity events.',
+    notifyIntro: 'After you save a webhook, quota, offline and integrity alerts may include member names, partial device IDs and usage. Use a trusted destination.',
     saveNotify: 'Save notification settings',
     integrityTitle: 'Integrity audit & offline check', checkOffline: 'Check offline now', clearIntegrity: 'Clear log',
     alertsTitle: 'Recent alerts',
@@ -174,7 +176,7 @@ const I18N = {
     newMemberUsageSinceNowLbl: 'Count usage from now only (check when adding a new member to skip prior 31d history)',
     rotate: 'Rotate', del: 'Remove', saveMember: 'Save', cancel: 'Cancel',
     copyInvite: 'Copy invite', copied: 'Copied', pausedTag: 'Paused',
-    guideTitle: 'Join family group in 30 seconds',
+    guideTitle: 'Join the family group',
   },
 };
 
@@ -213,11 +215,7 @@ let adminCustomPricing = {};
 let adminQuotaMultipliers = {};
 let adminServerVersion = '';
 let adminClientVersionOptions = [];
-let boardServerVersion = '';
-let releaseCheckInfo = null;
-let releaseCheckDone = false;
-let upgradePollTimer = null;
-let upgradePollState = null;
+let savedDeployHookUrl = '';
 let pendingClearDeployHookToken = false;
 let editingPriceId = '';
 function compareSemver(a, b) {
@@ -231,30 +229,11 @@ function compareSemver(a, b) {
   }
   return 0;
 }
-function renderClientVersionTag(kind, version, serverVer, opts) {
+function renderClientVersionTag(kind, version) {
   const ver = String(version || '').trim();
-  const kindLabel = kind === 'extension'
-    ? (lang === 'zh' ? '插件' : 'IDE')
-    : kind === 'cli'
-      ? 'CLI'
-      : '';
-  if (!ver) {
-    if (opts && opts.showUnknown) {
-      return '<span class="ntag ntag-ver mono" style="opacity:.72" title="' + esc(lang === 'zh' ? '旧版本客户端尚未上报版本号，建议升级' : 'Version not reported by older client') + '">' + esc((kindLabel ? kindLabel + ' ' : '') + (lang === 'zh' ? '旧版' : 'old')) + '</span>';
-    }
-    return '';
-  }
-  const refVer = serverVer || boardServerVersion || adminServerVersion || '';
-  const isOutdated = Boolean(refVer && compareSemver(ver, refVer) < 0);
-  const txt = (kindLabel ? kindLabel + ' ' : '') + 'v' + ver + (isOutdated ? (lang === 'zh' ? ' 旧版' : ' old') : '');
-  const tip = isOutdated
-    ? (lang === 'zh'
-        ? '当前 ' + (kindLabel || '客户端') + ' v' + ver + '，服务端已是 v' + refVer + '（可执行 agy-family update 一键更新）'
-        : 'Running ' + (kindLabel || 'client') + ' v' + ver + '; server is v' + refVer + ' (run agy-family update)')
-    : (lang === 'zh'
-        ? '当前 ' + (kindLabel || '客户端') + ' 版本 v' + ver + (refVer ? '（已是最新）' : '')
-        : 'Client ' + (kindLabel || '') + ' v' + ver + (refVer ? ' (latest)' : ''));
-  return '<span class="ntag ' + (isOutdated ? 'ntag-warn' : 'ntag-ver') + ' mono" title="' + esc(tip) + '">' + esc(txt) + '</span>';
+  if (!ver) return '';
+  const label = kind === 'extension' ? (lang === 'zh' ? '插件 ' : 'IDE ') : kind === 'cli' ? 'CLI ' : '';
+  return '<span class="ntag ntag-ver mono">' + esc(label + 'v' + ver) + '</span>';
 }
 function formatPendingMembersShort(names, maxNames) {
   const arr = Array.isArray(names)
@@ -335,7 +314,6 @@ function renderMemberLockTag(lockInfo, opts) {
 }
 let lastBoardMembers = {};
 let pendingAdminTab = '';
-let pendingAdminFocus = '';
 let currentAdminTab = 'members';
 // Cursor DESIGN.md signature AI-timeline pastel palette for in-product visualizations
 const CURSOR_TIMELINE_COLORS = ['#dfa88f', '#9fc9a2', '#9fbbe0', '#c0a8dd', '#c08532', '#a09c92'];
@@ -530,7 +508,7 @@ function applyI18n() {
     renderPricingEditor();
   }
   const advSum = document.getElementById('advancedRulesSummary');
-  if (advSum) advSum.textContent = lang === 'zh' ? '高级设置（时区 / 预警 / 离线 / 最低版本门禁 / 查看密码）' : 'Advanced (Timezone / Warn / Offline / Min Version / View Key)';
+  if (advSum) advSum.textContent = lang === 'zh' ? '高级设置（时区 / 预警 / 离线 / 最低版本门禁 / 一键部署 Hook / 查看密码）' : 'Advanced (Timezone / Warn / Offline / Min Version / Deploy Hook / View Key)';
   const mqDesc = document.getElementById('masterCliGuideDesc');
   if (mqDesc) {
     mqDesc.textContent = lang === 'zh'
@@ -549,7 +527,7 @@ function applyI18n() {
   const updLine = document.getElementById('updatedLine');
   if (updLine) {
     updLine.title = lang === 'zh'
-      ? '页面最后拉取时间（成员端数据按「配额与规则」中的同步间隔上报）'
+      ? '上次刷新看板的时间。成员数据来自 Stop Hook 或手动同步。'
       : 'Last board refresh time (members upload from Stop Hooks or a manually started sync --watch)';
   }
   const minVerEl = document.getElementById('setMinClientVer');
@@ -575,19 +553,13 @@ function applyI18n() {
   if (typeof syncRulesControlsUi === 'function') syncRulesControlsUi();
   updateRangeTriggerLabel(lastBoardData?.window || null);
   updateAdminHeaderTitle();
-  syncDisplayedVersion(boardServerVersion || adminServerVersion || DEFAULT_SERVER_VERSION);
   renderGuideBody();
-  if (document.getElementById('upgradeOverlay')?.classList.contains('open')) {
-    renderUpgradeModal();
-  }
-  const uTitle = document.getElementById('upgradeModalTitle');
-  if (uTitle) uTitle.textContent = lang === 'zh' ? '版本与更新' : 'Version & Updates';
   const dhUrlLbl = document.getElementById('deployHookUrlLbl');
   if (dhUrlLbl) dhUrlLbl.textContent = lang === 'zh' ? '一键云端部署 Hook URL（选填 · 仅 HTTPS）' : 'One-click Deploy Hook URL (optional · HTTPS only)';
   const dhHint = document.getElementById('deployHookHint');
   if (dhHint) dhHint.textContent = lang === 'zh'
-    ? '支持 Cloudflare Workers Builds Deploy Hook、Docker Watchtower / Coolify / Portainer 等 Webhook；配置后点击左上角版本号即可一键触发更新部署。'
-    : 'Supports Cloudflare Workers Builds Deploy Hook, Docker Watchtower / Coolify / Portainer webhooks. Once configured, click the version badge to trigger cloud upgrades.';
+    ? '保存后需手动确认才会发出部署请求。更换地址会清除原部署 Token。'
+    : 'Deployment requires confirmation after saving. Changing the URL clears the previous deploy token.';
   const dhTokLbl = document.getElementById('deployHookTokenLbl');
   if (dhTokLbl) dhTokLbl.textContent = lang === 'zh' ? 'Deploy Hook Bearer Token（选填 · 仅服务端保存）' : 'Deploy Hook Bearer Token (optional · stored server-side only)';
   const dhClrBtn = document.getElementById('clearDeployHookTokenBtn');
@@ -612,298 +584,20 @@ function applyI18n() {
   }
 }
 
-function getEffectiveUpdateState(cleanCur) {
-  const latest = String(releaseCheckInfo?.latestVersion || '').replace(/^v/i, '').trim();
-  const hasUpdate = Boolean(releaseCheckInfo?.hasUpdate && latest && compareSemver(latest, cleanCur) > 0);
-  return { latest: latest || cleanCur, hasUpdate };
-}
-
-function syncDisplayedVersion(ver) {
-  const clean = String(ver || '').replace(/^v/i, '').trim() || DEFAULT_SERVER_VERSION;
-  const { latest, hasUpdate } = getEffectiveUpdateState(clean);
-  const badge = document.getElementById('boardVersionBadge');
-  if (badge) {
-    badge.classList.toggle('has-update', hasUpdate);
-    if (hasUpdate) {
-      badge.innerHTML = '<span class="ver-update-dot" aria-hidden="true"></span><span>v' + esc(clean) + ' → v' + esc(latest) + '</span>';
-      badge.title = lang === 'zh'
-        ? '发现新版本 v' + latest + ' · 点击查看并更新部署'
-        : 'Update available: v' + latest + ' · Click to upgrade';
-    } else {
-      badge.textContent = 'v' + clean;
-      badge.title = lang === 'zh'
-        ? '当前版本 v' + clean + ' · 点击检查更新'
-        : 'Current version v' + clean + ' · Click to check updates';
-    }
-  }
-  const foot = document.getElementById('footerVersion');
-  if (foot) foot.textContent = 'agy-family v' + clean + ' · MIT';
-  const sideVer = document.getElementById('adminSidebarVersion');
-  if (sideVer) {
-    sideVer.classList.toggle('has-update', hasUpdate);
-    sideVer.textContent = hasUpdate
-      ? (lang === 'zh' ? 'v' + clean + ' · 新版 v' + latest : 'v' + clean + ' → v' + latest)
-      : (lang === 'zh' ? '当前版本 v' : 'Version v') + clean;
-  }
-  if (typeof syncMinClientVerUi === 'function') syncMinClientVerUi();
-}
-
-async function fetchLatestReleaseInfo(opts) {
-  const force = Boolean(opts && opts.force);
-  const headers = {};
-  if (urlKey) headers['X-View-Key'] = urlKey;
-  if (adminKey) headers['X-Admin-Key'] = adminKey;
-  try {
-    const res = await fetch('/api/release/latest' + (force ? '?force=1' : ''), {
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers,
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    releaseCheckInfo = data;
-    syncDisplayedVersion(data.currentVersion || boardServerVersion || adminServerVersion || DEFAULT_SERVER_VERSION);
-    if (document.getElementById('upgradeOverlay')?.classList.contains('open')) {
-      renderUpgradeModal();
-    }
-    return data;
-  } catch {
-    return null;
-  }
-}
-
-function stopUpgradeHealthPoll() {
-  if (upgradePollTimer) {
-    clearTimeout(upgradePollTimer);
-    upgradePollTimer = null;
-  }
-}
-
-function startUpgradeHealthPoll(prevVer) {
-  stopUpgradeHealthPoll();
-  let attempts = 0;
-  const maxAttempts = 36;
-  const pollOnce = async () => {
-    attempts += 1;
-    try {
-      const r = await fetch('/health', { cache: 'no-store', credentials: 'same-origin' });
-      if (r.ok) {
-        const d = await r.json();
-        const nextVer = String(d?.version || '').replace(/^v/i, '').trim();
-        if (nextVer && compareSemver(nextVer, prevVer) > 0) {
-          stopUpgradeHealthPoll();
-          boardServerVersion = nextVer;
-          if (releaseCheckInfo) {
-            releaseCheckInfo.currentVersion = nextVer;
-            releaseCheckInfo.hasUpdate = Boolean(
-              releaseCheckInfo.latestVersion && compareSemver(releaseCheckInfo.latestVersion, nextVer) > 0,
-            );
-          }
-          upgradePollState = { phase: 'done', newVersion: nextVer, msg: '' };
-          syncDisplayedVersion(nextVer);
-          if (document.getElementById('upgradeOverlay')?.classList.contains('open')) {
-            renderUpgradeModal();
-          }
-          showToast(lang === 'zh' ? '看板已更新至 v' + nextVer : 'Board upgraded to v' + nextVer);
-          return;
-        }
-      }
-    } catch {}
-    if (attempts >= maxAttempts) {
-      stopUpgradeHealthPoll();
-      upgradePollState = {
-        phase: 'err',
-        msg: lang === 'zh'
-          ? '部署已触发，但等待 3 分钟尚未检测到新版本号上线，请到 Cloudflare / Docker 构建日志确认或稍后刷新页面。'
-          : 'Deploy triggered, but no newer version appeared after 3 minutes. Check build logs or refresh later.',
-      };
-      if (document.getElementById('upgradeOverlay')?.classList.contains('open')) {
-        renderUpgradeModal();
-      }
-      return;
-    }
-    upgradePollTimer = setTimeout(pollOnce, 5000);
-  };
-  upgradePollTimer = setTimeout(pollOnce, 5000);
-}
-
-function renderUpgradeModal() {
-  const el = document.getElementById('upgradeBody');
-  if (!el) return;
-  const curVer = String(boardServerVersion || adminServerVersion || releaseCheckInfo?.currentVersion || DEFAULT_SERVER_VERSION).replace(/^v/i, '').trim();
-  const { latest, hasUpdate } = getEffectiveUpdateState(curVer);
-  const relUrl = String(releaseCheckInfo?.releaseUrl || 'https://github.com/xy-tuoren/agy-family/releases');
-  const safeRelUrl = relUrl.startsWith('https://github.com/') ? relUrl : 'https://github.com/xy-tuoren/agy-family/releases';
-  const checkedTxt = releaseCheckInfo?.checkedAt
-    ? (lang === 'zh' ? '上次检查 ' : 'Checked ') + fmtAgo(releaseCheckInfo.checkedAt)
-    : (lang === 'zh' ? '正在检查最新版本…' : 'Checking latest release…');
-  const hookReady = Boolean(hasAdminAuth() && releaseCheckInfo?.deployHookConfigured);
-  const hookHost = String(releaseCheckInfo?.deployHookHost || '');
-  const serverCmd = 'agy-family update --server';
-  const cliCmd = 'agy-family update';
-  const aiPrompt = lang === 'zh'
-    ? '请帮我在本机终端运行 agy-family update --server，把 agy-family CLI 和云端面板一起升级到最新版本。'
-    : 'Please run agy-family update --server in my terminal to upgrade both agy-family CLI and my hosted board to the latest version.';
-
-  let heroCls = 'upg-hero';
-  let verLineHtml = '';
-  if (hasUpdate) {
-    heroCls += ' is-update';
-    verLineHtml =
-      '<span class="mono">v' + esc(curVer) + '</span>' +
-      '<span class="upg-ver-arrow">→</span>' +
-      '<span class="mono upg-ver-new">v' + esc(latest) + '</span>' +
-      '<span class="ntag ntag-warn">' + esc(lang === 'zh' ? '发现新版本' : 'Update available') + '</span>';
-  } else if (releaseCheckInfo && releaseCheckInfo.ok) {
-    heroCls += ' is-latest';
-    verLineHtml =
-      '<span class="mono">v' + esc(curVer) + '</span>' +
-      '<span class="ntag ntag-good">' + esc(lang === 'zh' ? '已是最新' : 'Up to date') + '</span>';
-  } else {
-    verLineHtml = '<span class="mono">v' + esc(curVer) + '</span>';
-  }
-
-  let pollHtml = '';
-  if (upgradePollState) {
-    if (upgradePollState.phase === 'running') {
-      pollHtml =
-        '<div class="upg-deploy-status show is-running">' +
-          '<span style="display:inline-flex;align-items:center;gap:8px"><span class="inline-spin"></span><span>' + esc(upgradePollState.msg) + '</span></span>' +
-        '</div>';
-    } else if (upgradePollState.phase === 'done') {
-      pollHtml =
-        '<div class="upg-deploy-status show is-done">' +
-          '<span>' + esc(lang === 'zh' ? '已成功更新至 v' + upgradePollState.newVersion : 'Upgraded to v' + upgradePollState.newVersion) + '</span>' +
-          '<button type="button" class="btn btn-sm btn-primary" id="reloadAfterUpgradeBtn">' + esc(lang === 'zh' ? '立即刷新页面' : 'Reload page') + '</button>' +
-        '</div>';
-    } else if (upgradePollState.phase === 'err') {
-      pollHtml =
-        '<div class="upg-deploy-status show is-err"><span>' + esc(upgradePollState.msg) + '</span></div>';
-    }
-  }
-
-  let serverActionHtml = '';
-  if (hookReady) {
-    serverActionHtml =
-      '<div class="upg-deploy-box">' +
-        '<div>' +
-          '<div style="font-size:12px;font-weight:600;color:var(--ink)">' + esc(lang === 'zh' ? '已接入一键云端部署 Hook' : 'Cloud Deploy Hook connected') + '</div>' +
-          '<div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px">' + esc(hookHost || 'HTTPS Webhook') + '</div>' +
-        '</div>' +
-        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
-          '<button type="button" class="btn btn-sm" id="jumpDeployHookBtn">' + esc(lang === 'zh' ? '修改配置' : 'Edit') + '</button>' +
-          '<button type="button" class="btn btn-sm btn-primary" id="triggerServerUpgradeBtn"' + (upgradePollState?.phase === 'running' ? ' disabled' : '') + '>' +
-            esc(lang === 'zh' ? (hasUpdate ? '一键更新部署 v' + latest : '立即触发重新部署') : (hasUpdate ? 'Deploy v' + latest : 'Trigger redeploy')) +
-          '</button>' +
-        '</div>' +
-      '</div>' +
-      pollHtml +
-      '<div class="upg-cmd-row">' +
-        '<div class="code-block mono">' + esc(serverCmd) + '</div>' +
-        '<button type="button" class="btn btn-sm" data-recovery-copy="' + esc(serverCmd) + '">' + esc(lang === 'zh' ? '复制终端命令' : 'Copy CLI cmd') + '</button>' +
-      '</div>';
-  } else {
-    serverActionHtml =
-      '<div class="upg-cmd-row">' +
-        '<div class="code-block mono">' + esc(serverCmd) + '</div>' +
-        '<button type="button" class="btn btn-sm" data-recovery-copy="' + esc(serverCmd) + '">' + esc(lang === 'zh' ? '复制命令' : 'Copy') + '</button>' +
-        '<button type="button" class="btn btn-sm" data-recovery-copy="' + esc(aiPrompt) + '">' + esc(lang === 'zh' ? '复制 AI 指令' : 'Copy AI prompt') + '</button>' +
-      '</div>' +
-      '<div class="upg-hook-tip">' +
-        '<span>' + esc(lang === 'zh'
-          ? '想直接在网页里点一下就自动部署？可配置 Cloudflare Builds / Watchtower 等 Deploy Hook。'
-          : 'Want 1-click browser deploy? Configure a Cloudflare Builds / Watchtower Deploy Hook.') + '</span>' +
-        '<button type="button" class="btn btn-sm" id="jumpDeployHookBtn">' + esc(lang === 'zh' ? '去配置 Hook →' : 'Configure →') + '</button>' +
-      '</div>';
-  }
-
-  el.innerHTML =
-    '<div class="' + heroCls + '">' +
-      '<div>' +
-        '<div class="upg-ver-line">' + verLineHtml + '</div>' +
-        '<div class="upg-hero-sub mono">' + esc(checkedTxt) + '</div>' +
-      '</div>' +
-      '<div class="upg-hero-actions">' +
-        '<a class="btn btn-sm" href="' + esc(safeRelUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(lang === 'zh' ? '更新日志 ↗' : 'Release notes ↗') + '</a>' +
-        '<button type="button" class="btn btn-sm" id="recheckReleaseBtn">' + esc(lang === 'zh' ? '重新检查' : 'Recheck') + '</button>' +
-      '</div>' +
-    '</div>' +
-    '<div class="upg-section">' +
-      '<div class="upg-sec-head">' +
-        '<span class="upg-sec-title">' + esc(lang === 'zh' ? '面板服务端更新（管理员）' : 'Dashboard Server Upgrade (Manager)') + '</span>' +
-        '<span class="ntag ntag-gray mono">' + esc(releaseCheckInfo?.runtime === 'cloudflare-workers' ? 'Cloudflare Workers' : 'Self-Hosted') + '</span>' +
-      '</div>' +
-      '<div class="upg-sec-desc">' + esc(lang === 'zh'
-        ? '升级面板会完整保留所有成员、历史用量、配额规则与密钥。Docker 自托管可执行 docker compose pull && docker compose up -d。'
-        : 'Upgrading keeps all members, history, rules, and keys intact. Docker hosts can run docker compose pull && docker compose up -d.') + '</div>' +
-      serverActionHtml +
-    '</div>' +
-    '<div class="upg-section">' +
-      '<div class="upg-sec-head">' +
-        '<span class="upg-sec-title">' + esc(lang === 'zh' ? '成员本地 CLI 更新' : 'Member Local CLI Upgrade') + '</span>' +
-      '</div>' +
-      '<div class="upg-sec-desc">' + esc(lang === 'zh'
-        ? '已加入成员无需重新填邀请码，终端运行一行命令即可升至最新版并刷新 Hook：'
-        : 'Existing members keep their credentials; run one command to upgrade and refresh hooks:') + '</div>' +
-      '<div class="upg-cmd-row">' +
-        '<div class="code-block mono">' + esc(cliCmd) + '</div>' +
-        '<button type="button" class="btn btn-sm" data-recovery-copy="' + esc(cliCmd) + '">' + esc(lang === 'zh' ? '复制命令' : 'Copy') + '</button>' +
-      '</div>' +
-    '</div>';
-}
-
 function renderGuideBody() {
   const el = document.getElementById('guideBody');
   if (!el) return;
-  const curVer = String(boardServerVersion || adminServerVersion || DEFAULT_SERVER_VERSION).replace(/^v/i, '').trim();
-  const upgradeCmd = 'agy-family update';
-  if (lang === 'zh') {
-    el.innerHTML =
-      '<div class="guide-card">' +
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
-          '<strong>当前版本与一键升级</strong>' +
-          '<span class="ntag ntag-good mono">v' + esc(curVer) + '</span>' +
-        '</div>' +
-        '<div style="color:var(--body);margin-top:6px;line-height:1.6">已加入的成员无需重新填邀请码，终端运行一行命令即可升级到最新版并自动刷新 <code>/family</code> 钩子与额度采集：</div>' +
-        '<div style="display:flex;align-items:center;gap:8px;margin-top:8px">' +
-          '<div class="code-block mono" style="flex:1;margin:0">' + esc(upgradeCmd) + '</div>' +
-          '<button type="button" class="btn" id="copyUpgradeCmdBtn" style="flex-shrink:0">复制</button>' +
-        '</div>' +
-        '<div style="color:var(--muted);font-size:11.5px;margin-top:6px">管理员如需连同云端看板一起升级，可执行 <code>agy-family update --server</code>。</div>' +
-      '</div>' +
-      '<div class="guide-card"><strong>统一 CLI 一行接入（Windows / macOS / Linux · 桌面 IDE 与 agy CLI 通用）</strong>' +
-      '<div style="color:var(--body);margin-top:6px;line-height:1.6">复制家庭组管理员发来的 1 行命令在终端执行（需 Node.js ≥ 22.13），即可同时托管本机 <strong>Antigravity 桌面版 IDE + agy CLI</strong>，开启对话级自动同步并全局注册 <code>/family</code> 零 Token 指令：</div>' +
-      '<div class="code-block mono">npm i -g agy-family &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
-      '<div style="color:var(--muted);font-size:11.5px;margin-top:6px">在桌面 IDE 或 CLI 对话框随时输入 <code>/family</code>、<code>/family 7d</code>、<code>/family open</code>、<code>/family sync</code>、<code>/family audit</code>（0 Token 消耗）。</div></div>' +
-      '<div class="guide-card"><strong>隐私承诺与非家庭组号自动免计</strong>' +
-      '<div style="color:var(--body);margin-top:6px;line-height:1.6">仅只读扫描本机对话的数值统计（按小时汇总 / 模型 / Token 计数），<strong>绝不上传 Prompt、代码、路径或 Google 凭据</strong>；若管理员绑定了家庭组邮箱 <code>SHA-256</code> 指纹，切到个人/工作号期间产生的用量会自动排除免计。</div></div>';
-  } else {
-    el.innerHTML =
-      '<div class="guide-card">' +
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
-          '<strong>Current Version &amp; One-Command Upgrade</strong>' +
-          '<span class="ntag ntag-good mono">v' + esc(curVer) + '</span>' +
-        '</div>' +
-        '<div style="color:var(--body);margin-top:6px;line-height:1.6">Existing members keep their credentials and do not need to re-join. Run one command to upgrade and automatically refresh <code>/family</code> hooks &amp; quota sync:</div>' +
-        '<div style="display:flex;align-items:center;gap:8px;margin-top:8px">' +
-          '<div class="code-block mono" style="flex:1;margin:0">' + esc(upgradeCmd) + '</div>' +
-          '<button type="button" class="btn" id="copyUpgradeCmdBtn" style="flex-shrink:0">Copy</button>' +
-        '</div>' +
-        '<div style="color:var(--muted);font-size:11.5px;margin-top:6px">Managers can run <code>agy-family update --server</code> to upgrade both the CLI and cloud board together.</div>' +
-      '</div>' +
-      '<div class="guide-card"><strong>Unified One-Line CLI Setup (Windows / macOS / Linux · Desktop IDE &amp; agy CLI)</strong>' +
-      '<div style="color:var(--body);margin-top:6px;line-height:1.6">Run the 1-line command from your family manager (requires Node.js ≥ 22.13) to cover both <strong>Antigravity Desktop IDE and agy CLI</strong>, enable per-turn delta sync, and register <code>/family</code> everywhere:</div>' +
-      '<div class="code-block mono">npm i -g agy-family &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
-      '<div style="color:var(--muted);font-size:11.5px;margin-top:6px">Type <code>/family</code>, <code>/family 7d</code>, <code>/family open</code>, <code>/family sync</code>, or <code>/family audit</code> anytime in IDE or CLI with 0 tokens.</div></div>' +
-      '<div class="guide-card"><strong>Privacy &amp; Non-Family Account Auto-Skip</strong>' +
-      '<div style="color:var(--body);margin-top:6px;line-height:1.6">Scans only local read-only SQLite numeric stats — never prompts, code, paths, or credentials. When a family email SHA-256 is bound, switching to any other Google account automatically skips non-family usage.</div></div>';
-  }
-  document.getElementById('copyUpgradeCmdBtn')?.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(upgradeCmd);
-      showToast(lang === 'zh' ? '已复制升级命令' : 'Upgrade command copied');
-    } catch {}
-  });
+  const zh = lang === 'zh';
+  el.innerHTML =
+    '<div class="guide-card"><strong>' + (zh ? '安装 CLI' : 'Install the CLI') + '</strong>' +
+      '<p>' + (zh ? '需要 Git 和 Node.js ≥ 22.13。已从此仓库安装的成员可跳过这一步。' : 'Requires Git and Node.js ≥ 22.13. Skip this step if you installed from this repository.') + '</p>' +
+      '<div class="code-block mono">' + esc(INSTALL_COMMAND) + '</div></div>' +
+    '<div class="guide-card"><strong>' + (zh ? '用邀请绑定的邮箱登录 AGY' : 'Sign in to AGY with your invited email') + '</strong>' +
+      '<p>' + (zh ? '将下方示例替换为管理员发来的邀请码。加入成功后会自动安装 Hook。' : 'Replace the example URI with your private invite. Joining installs the hooks automatically.') + '</p>' +
+      '<div class="code-block mono">agy-family join "agyfam://join?d=..."</div></div>' +
+    '<div class="guide-card"><strong>' + (zh ? '切换账号后' : 'After switching accounts') + '</strong>' +
+      '<p>' + (zh ? '立即检查账号，避免将个人用量计入家庭组。' : 'Check the active account immediately to keep personal usage out of the family total.') + '</p>' +
+      '<div class="code-block mono">agy-family account check</div></div>';
 }
 
 let hasLoadedBoard = false;
@@ -1218,10 +912,6 @@ async function fetchBoard(opts) {
       }
     } else {
       lastExpandedDetailFp = '';
-    }
-    if (!releaseCheckDone) {
-      releaseCheckDone = true;
-      fetchLatestReleaseInfo();
     }
   } catch (err) {
     if (seq === boardReqSeq && (timedOut || err?.name !== 'AbortError')) {

@@ -17,7 +17,6 @@ import {
 import { handleAdminRoute } from './routes/admin.mjs';
 import { createAuthHelpers, handleAuthRoute } from './routes/auth.mjs';
 import { handleSyncRoute } from './routes/sync.mjs';
-import { checkLatestRelease } from './release-check.mjs';
 import { ensureSchemaVersioned, pruneStaleRecords } from './schema.mjs';
 import {
   buildAdminQuotaHistory,
@@ -33,7 +32,7 @@ import {
   resolveFamilyQuotas,
   syncServerPricingCache,
 } from './stats.mjs';
-import { FAVICON_SVG, renderDashboardCss, renderDashboardHtml, renderDashboardJs } from './ui.mjs';
+import { dashboardAssetId, FAVICON_SVG, renderDashboardCss, renderDashboardHtml, renderDashboardJs } from './ui.mjs';
 
 function ifNoneMatchHits(request, etag) {
   const raw = request.headers.get('if-none-match');
@@ -126,39 +125,6 @@ export function createApp({
         return jsonRes({ ok: true, version: serverVersion, runtime, time: now });
       }
 
-      // Lightweight isolate-cached latest release check (zero D1 writes)
-      if (isGetOrHead && path === '/api/release/latest') {
-        const settings = await loadSettings(db, envDefaults, { includePricing: false });
-        const access = await auth.requireBoardAccess(request, url, settings, now);
-        if (!access.ok) return access.response;
-        const force = url.searchParams.get('force') === '1' && Boolean(access.viewer?.isAdmin);
-        const rel = await checkLatestRelease({
-          currentVersion: serverVersion,
-          fetchFn,
-          now,
-          force,
-          disabled: Boolean(envDefaults.disableUpdateCheck),
-        });
-        const isAdmin = Boolean(access.viewer?.isAdmin);
-        const hookUrl = isAdmin ? String(settings.deployHookUrl || '').trim() : '';
-        let deployHookHost = '';
-        if (hookUrl) {
-          try {
-            deployHookHost = new URL(hookUrl).hostname;
-          } catch {}
-        }
-        return jsonRes(
-          {
-            ...rel,
-            runtime,
-            ...(isAdmin ? { deployHookConfigured: Boolean(hookUrl), deployHookHost } : {}),
-          },
-          200,
-          {},
-          { allowCors: settings.boardAccessMode !== 'cli-only' },
-        );
-      }
-
       // Favicon (SVG icon served at both /favicon.svg and /favicon.ico)
       if (isGetOrHead && (path === '/favicon.svg' || path === '/favicon.ico')) {
         return new Response(FAVICON_SVG, {
@@ -177,8 +143,9 @@ export function createApp({
         const reqVer = assetMatch[1];
         const kind = assetMatch[2];
         const cleanVer = String(serverVersion || SERVER_VERSION).replace(/^v/i, '').trim();
-        const etag = `W/"agf-${kind}-${cleanVer}"`;
-        const cacheControl = reqVer === cleanVer ? 'public, max-age=31536000, immutable' : 'no-cache';
+        const assetId = dashboardAssetId(cleanVer);
+        const etag = `W/"agf-${kind}-${assetId}"`;
+        const cacheControl = reqVer === assetId ? 'public, max-age=31536000, immutable' : 'no-cache';
         const baseHeaders = {
           ETag: etag,
           Vary: 'Accept-Encoding',

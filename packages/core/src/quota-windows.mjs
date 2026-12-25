@@ -21,3 +21,10 @@ export const QUOTA_SOURCES = Object.freeze([
 export function normalizeQuotaSource(source) {
   return QUOTA_SOURCES.includes(source) ? source : 'sync';
 }
+
+// The dashboard and PreInvocation must agree on which subscription pool a model uses.
+export function classifyQuotaPoolForModel(rawModel) {
+  const model = String(rawModel || '').toLowerCase();
+  if (/claude|opus|sonnet|haiku|fable|gpt|anthropic|third[-_ ]?party/.test(model)) return 'thirdParty';
+  return /gemini|google/.test(model) ? 'gemini' : null;
+}

@@ -11,7 +11,7 @@
 ## Features
 
 - Reads local timestamps, models, token counts, and estimated cost fields only.
-- Uploads anonymous hourly usage buckets after account attribution and family start-time filtering.
+- Attributes each record by its timestamp before sending hourly usage to the family board.
 - Shows Token/s and hourly projection estimates from aggregated dashboard buckets.
 - Requires a bound Google email when inviting a member.
 - Verifies the current account before join and rejects a mismatched account.
@@ -37,13 +37,17 @@ Joining a family group attempts to install the hooks automatically. If installat
 agy-family hook install
 ```
 
-Each Stop Hook invocation scans local usage. When the five-minute report window expires, it checks the account and starts one batched upload. A cumulative local usage change of at least one percent of the known quota also triggers an account check and upload. Changes inside the five-minute window are merged.
+Each Stop hook immediately counts tokens and estimates costs from local SQLite records. For a matching account, the client saves outstanding usage locally for the next upload. On the first Stop, after five minutes, or once additional local reference cost reaches 1% of the known family daily budget, the hook checks the AGY account and starts a batch upload. The threshold is an estimate. A quiet period produces no scheduled upload. Run `agy-family sync` to send the last batch manually.
+
+The dashboard's watch and quiet sync interval (15–3600 seconds, default 180) affects `sync --watch`, ordinary `sync --quiet` attempts and board presence. Stop independently applies the five-minute and 1% rules.
 
 For a manually started monitor, run `agy-family sync --watch` in the current terminal. It is never installed as a resident task and is never started by a Hook.
 
 PreInvocation reads local lock state only. It does not read credentials or call a network API. There is no resident monitor, LaunchAgent, Windows task, AGY process polling, StatusLine integration, or independent timer.
 
-Remove the hooks with:
+The default policy only sends notifications. With auto-lock enabled, managers are exempt by default. An explicit manual lock takes priority. When a single pool is locked, select the other pool explicitly. Auto and unknown models pause. A provisional lock can be lifted on the next sync after a backfill. Significant usage after a lock may trigger a `lock.bypassed` audit event.
+
+Leaving the last family removes the hooks. To remove them manually:
 
 ```sh
 agy-family hook uninstall
@@ -57,7 +61,7 @@ After switching AGY accounts, run:
 agy-family account check
 ```
 
-The command is allowed at any time. Without a manual check, the next Stop Hook that reaches its report boundary checks the account. Consecutive observations for the same account are merged. A changed, signed-out, or failed observation starts a new local interval. Private account details remain on the member device.
+This local check uses the email from `agy login --status`. Run it before the next turn to avoid applying the previous account's usage or lock state. Run `agy-family sync` to update the dashboard immediately. Without a manual check, the next Stop Hook that reaches its report boundary checks the account. Consecutive observations for the same account are merged. A changed, signed-out, or failed observation starts a new local interval. Private account details remain on the member device.
 
 ## Invite and join
 
@@ -72,13 +76,13 @@ Joining first runs `agy login --status` and compares the SHA-256 email hash with
 
 ## Family statistics start time
 
-The administrator selects the start time in UTC+8. The database stores Unix milliseconds.
+Open **Manage family → Quotas & rules → Family statistics start time** and save the value in UTC+8. Clear it to remove the cutoff. The database stores Unix milliseconds. A start at 14:35 excludes earlier steps before hourly aggregation.
 
 - Records before the start time are ignored.
 - Records between the start time and the first account check use the bound email as an estimated attribution.
 - Later records use observed account windows.
 - Personal, signed-out, and failed-check intervals are excluded.
-- Changing the start time clears the local incremental baseline so historical usage is recalculated.
+- The next sync recalculates available history, up to 400 days. Without a balance snapshot at the cutoff, historical allocation remains an estimate.
 
 The full plan is in [`docs/AGY_FAMILY_LATEST_PLAN.md`](./docs/AGY_FAMILY_LATEST_PLAN.md).
 
@@ -110,20 +114,22 @@ Give this prompt to an AI agent:
 Clone https://github.com/misuqian/agy-family.git, enter the agy-family repository root, run `npm install -g .`, run `agy-family hook install`, then run `agy-family hook status` to confirm that the Stop and PreInvocation Hooks are installed.
 ```
 
-Cloudflare Workers and D1 deploy to the deployer's own Cloudflare account.
+The CLI deploys the dashboard bundled with this checkout to the deployer's Cloudflare Workers and D1 account. For an existing deployment, reinstall from the updated repository with `npm install -g .`, verify the target with `agy-family host show` and redeploy. Updating local files alone leaves the live board unchanged.
 
 ```sh
-npm i -g agy-family
 agy-family deploy
 ```
 
 Node.js and SQLite run on the machine where the command is started.
 
 ```sh
-npm i -g agy-family
 agy-family serve --port 8787
 ```
 
-## Privacy boundary
+Docker users can build from the checkout with `bash scripts/docker-deploy.sh`.
 
-The client sends only anonymous hourly numeric usage buckets protected by the member token and server permissions. It does not upload prompts, replies, code, file paths, Google credentials, OAuth tokens, or raw email addresses.
+## Privacy and outbound requests
+
+- The board stores the invited email and hash. Sync sends account status, hourly usage, a device identifier, version, counters, pseudonymous session totals and optional matching quota snapshots. The server can record request IPs. Other account emails and their hashes stay on the device. No prompts, replies, code, paths or AGY credentials are uploaded.
+- The dashboard makes no release queries. Cloudflare observability is enabled by default. The server and CLI fetch public prices from models.dev or the LiteLLM price list on GitHub via GET without member data.
+- Optional notification webhooks may receive member names, partial device identifiers and usage or integrity alerts. Manual deployment hooks require confirmation and can use a separate deployment token. Neither is required for CLI deployment.

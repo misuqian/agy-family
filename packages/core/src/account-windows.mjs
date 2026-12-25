@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { hashEmailSha256, maskEmailHint, normalizeEmail, normalizeSha256Hex } from './account.mjs';
 import { readJsonSafe, writeJsonAtomic } from './fs-json.mjs';
 import { resolveAgyCliBinary } from './quota.mjs';
+import { withSqliteFileLock } from './quiet-sqlite-warning.mjs';
 
 const execFileAsync = promisify(execFile);
 export const ACCOUNT_CHECK_INTERVAL_MS = 10 * 60 * 1000;
@@ -79,7 +80,9 @@ export async function readAgyLoginStatus({ home = homedir(), env = process.env, 
     });
     return { ok: true, ...parseStatusOutput(`${result.stdout || ''}\n${result.stderr || ''}`) };
   } catch (error) {
-    return { ok: false, reason: error?.code === 'ETIMEDOUT' ? 'timeout' : 'status-failed', ...parseStatusOutput(`${error?.stdout || ''}\n${error?.stderr || ''}`) };
+    // Never accept an email printed by a failed or interrupted command.
+    return { ok: false, reason: error?.killed || error?.code === 'ETIMEDOUT' ? 'timeout' : 'status-failed',
+      email: '', emailHash: null, maskedEmail: '', status: 'unknown' };
   }
 }
 
@@ -98,12 +101,24 @@ export function accountAt(timestamp, state) {
   return null;
 }
 
-export async function checkActiveAccount({
-  home = homedir(), force = false, automatic = true, now = Date.now(),
+export function observedAccountHash(timestamp, state) {
+  const current = accountAt(timestamp, state);
+  return current?.status === 'observed' ? normalizeSha256Hex(current.emailHash) : '';
+}
+
+// A manual check and an automatic Stop can overlap. Serialize the status
+// lookup and append together so a slower command cannot overwrite newer checks.
+export async function checkActiveAccount({ home = homedir(), ...options } = {}) {
+  const lock = join(home, '.config', 'agy-family', 'account-windows.lock.db');
+  return withSqliteFileLock(lock, () => checkAccountLocked({ home, ...options }));
+}
+
+async function checkAccountLocked({
+  home, force = false, automatic = true, now = Date.now(),
   minIntervalMs = ACCOUNT_CHECK_INTERVAL_MS, env, platform,
 } = {}) {
   const state = readAccountWindows({ home });
-  if (!force && automatic && state.lastAutomaticCheckAt > 0 && now - state.lastAutomaticCheckAt < minIntervalMs) {
+  if (!force && automatic && state.lastAutomaticCheckAt > 0 && now >= state.lastAutomaticCheckAt && now - state.lastAutomaticCheckAt < minIntervalMs) {
     return { checked: false, skipped: 'interval', current: accountAt(now, state), state };
   }
   const observed = await readAgyLoginStatus({ home, env, platform });
@@ -150,7 +165,7 @@ export function attributeTimestamp(timestamp, {
   if (!Number.isFinite(t) || (start && t < start)) return { decision: 'before-start', emailHash: null, provenance: 'ignored' };
   const window = accountAt(t, state);
   if (window) {
-    if (!window.emailHash) return { decision: 'unknown', emailHash: null, provenance: 'observed' };
+    if (window.status !== 'observed' || !window.emailHash) return { decision: 'unknown', emailHash: null, provenance: 'observed' };
     if (expected && window.emailHash !== expected) return { decision: 'personal', emailHash: window.emailHash, provenance: 'observed', window };
     return { decision: 'member', emailHash: window.emailHash, provenance: 'observed', window };
   }

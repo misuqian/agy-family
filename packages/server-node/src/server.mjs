@@ -71,9 +71,6 @@ export function startNodeServer({
     ...(process.env.DEFAULT_CYCLE_CAP_USD ? { defaultCycleCapUsd: Number(process.env.DEFAULT_CYCLE_CAP_USD) } : {}),
     ...(process.env.DEPLOY_HOOK_URL ? { deployHookUrl: String(process.env.DEPLOY_HOOK_URL).trim() } : {}),
     ...(process.env.DEPLOY_HOOK_TOKEN ? { deployHookToken: String(process.env.DEPLOY_HOOK_TOKEN).trim() } : {}),
-    ...(['1', 'true', 'yes'].includes(String(process.env.DISABLE_UPDATE_CHECK || '').trim().toLowerCase())
-      ? { disableUpdateCheck: true }
-      : {}),
     ...envDefaults,
   };
 

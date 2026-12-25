@@ -8,7 +8,7 @@ let confirmResolver = null;
 let confirmHasOption = false;
 
 function syncModalScrollLock() {
-  const anyOpen = Boolean(document.querySelector('#adminOverlay.open, #guideOverlay.open, #upgradeOverlay.open, #confirmOverlay.open'));
+  const anyOpen = Boolean(document.querySelector('#adminOverlay.open, #guideOverlay.open, #confirmOverlay.open'));
   document.documentElement.classList.toggle('modal-open', anyOpen);
   document.body.classList.toggle('modal-open', anyOpen);
 }
@@ -253,7 +253,7 @@ let minVerMenuOptions = [];
 let minVerFocusIdx = -1;
 
 function getMinVerServerLatest() {
-  return String(adminServerVersion || boardServerVersion || DEFAULT_SERVER_VERSION).replace(/^v/i, '').trim();
+  return String(adminServerVersion || DEFAULT_SERVER_VERSION).replace(/^v/i, '').trim();
 }
 
 function normalizeMinVerDraft(raw) {
@@ -299,14 +299,14 @@ function syncMinClientVerUi() {
   hint.classList.remove('is-latest', 'is-error');
   if (parsed.kind === 'off') {
     hint.textContent = lang === 'zh'
-      ? '当前状态：不限制版本（点击输入框或下拉箭头可选择历史/当前版本，或选 latest 自动跟随最新）'
-      : 'Status: unrestricted (click to choose a version, type to filter, or pick latest to auto-follow)';
+      ? '当前不限制版本。选择 latest 可跟随已部署的服务端版本。'
+      : 'No minimum version. Choose latest to follow this deployed server.';
   } else if (parsed.kind === 'latest') {
     hint.classList.add('is-latest');
     const outdated = countDevicesBelowVersion(parsed.effective);
     hint.textContent = lang === 'zh'
-      ? '自动跟随最新版本：当前生效门禁 v' + parsed.effective + (outdated > 0 ? '（' + outdated + ' 台已登记设备低于此版本，保存后将提示运行 agy-family update）' : '（后续服务端升级后将自动同步提高要求）')
-      : 'Auto-following latest release: effective minimum is v' + parsed.effective + (outdated > 0 ? ' (' + outdated + ' registered device(s) below this version will be prompted to run agy-family update)' : ' (updates automatically when the server upgrades)');
+      ? '跟随已部署的服务端版本，当前为 v' + parsed.effective + (outdated > 0 ? '（' + outdated + ' 台已登记设备低于此版本，保存后将无法同步）' : '（后续服务端升级后将自动同步提高要求）')
+      : 'Following this deployed server. The minimum is v' + parsed.effective + (outdated > 0 ? ' (' + outdated + ' registered device(s) below this version will be blocked)' : ' (updates automatically when the server upgrades)');
   } else if (parsed.kind === 'pinned') {
     const outdated = countDevicesBelowVersion(parsed.effective);
     hint.textContent = lang === 'zh'
@@ -337,7 +337,7 @@ function buildMinClientVerOptions(filterQuery) {
   all.push({
     group: 'preset',
     value: 'latest',
-    title: lang === 'zh' ? '最新版本 (latest)' : 'Latest version (latest)',
+    title: lang === 'zh' ? '跟随服务端版本 (latest)' : 'Follow server version (latest)',
     sub: lang === 'zh' ? '服务端升级后自动跟随' : 'Auto-follows future server upgrades',
     badge: (lang === 'zh' ? '当前 v' : 'Now v') + srv,
     badgeCls: 'is-latest',
@@ -356,7 +356,7 @@ function buildMinClientVerOptions(filterQuery) {
       value: ver,
       title: 'v' + ver,
       sub: isLatest && !devCnt ? (lang === 'zh' ? '固定当前版本' : 'Pin current release') : '',
-      badge: isLatest ? (lang === 'zh' ? '当前最新' : 'Latest') : '',
+      badge: isLatest ? (lang === 'zh' ? '当前服务端' : 'Server') : '',
       badgeCls: isLatest ? 'is-latest' : '',
       devBadge: devCnt > 0 ? (lang === 'zh' ? devCnt + ' 台设备' : devCnt + (devCnt === 1 ? ' device' : ' devices')) : '',
       mono: true,
@@ -1091,10 +1091,6 @@ document.addEventListener('keydown', (e) => {
       closeMinClientVerMenu(false);
       return;
     }
-    if (document.getElementById('upgradeOverlay')?.classList.contains('open')) {
-      closeUpgradeModal();
-      return;
-    }
     if (document.getElementById('guideOverlay')?.classList.contains('open')) {
       document.getElementById('guideOverlay').classList.remove('open');
       syncModalScrollLock();
@@ -1102,7 +1098,6 @@ document.addEventListener('keydown', (e) => {
     }
     if (document.getElementById('adminOverlay')?.classList.contains('open')) {
       pendingAdminTab = '';
-      pendingAdminFocus = '';
       if (typeof resetBatchQuotaEditor === 'function') resetBatchQuotaEditor();
       closeMinClientVerMenu(false);
       document.getElementById('adminOverlay').classList.remove('open');
@@ -1249,93 +1244,44 @@ function openGuideModal() {
   document.getElementById('guideOverlay').classList.add('open');
   syncModalScrollLock();
 }
-function openUpgradeModal() {
-  renderUpgradeModal();
-  document.getElementById('upgradeOverlay').classList.add('open');
-  syncModalScrollLock();
-  if (!releaseCheckInfo || (hasAdminAuth() && releaseCheckInfo.deployHookConfigured === undefined)) {
-    fetchLatestReleaseInfo();
-  }
-}
-function closeUpgradeModal() {
-  document.getElementById('upgradeOverlay').classList.remove('open');
-  syncModalScrollLock();
-}
 document.getElementById('guideBtn').addEventListener('click', openGuideModal);
-document.getElementById('boardVersionBadge')?.addEventListener('click', openUpgradeModal);
-document.getElementById('adminSidebarVersion')?.addEventListener('click', openUpgradeModal);
-document.getElementById('closeUpgrade')?.addEventListener('click', closeUpgradeModal);
-document.getElementById('upgradeOverlay')?.addEventListener('click', (e) => {
-  if (e.target === e.currentTarget) closeUpgradeModal();
-});
-document.getElementById('upgradeBody')?.addEventListener('click', async (e) => {
-  const recheckBtn = e.target.closest('#recheckReleaseBtn');
-  if (recheckBtn) {
-    await withBtnLoading(recheckBtn, async () => {
-      const res = await fetchLatestReleaseInfo({ force: hasAdminAuth() });
-      if (!res || !res.ok) {
-        showToast(lang === 'zh' ? '暂时无法连接 npm / GitHub 检查版本' : 'Could not reach npm / GitHub', 'err');
-      } else if (res.hasUpdate) {
-        showToast(lang === 'zh' ? '发现新版本 v' + res.latestVersion : 'Update available: v' + res.latestVersion);
-      } else {
-        showToast(lang === 'zh' ? '当前已是最新版本 v' + res.currentVersion : 'Already up to date: v' + res.currentVersion);
-      }
-    });
-    return;
-  }
-  const triggerBtn = e.target.closest('#triggerServerUpgradeBtn');
-  if (triggerBtn) {
-    const curVer = String(boardServerVersion || adminServerVersion || releaseCheckInfo?.currentVersion || DEFAULT_SERVER_VERSION).replace(/^v/i, '').trim();
-    const ok = await showConfirmDialog({
-      title: lang === 'zh' ? '触发云端更新部署' : 'Trigger Cloud Upgrade',
-      message: lang === 'zh'
-        ? '确定通过已配置的 Deploy Hook 触发云端重新构建部署吗？部署期间原有数据、成员和密钥都会完整保留。'
-        : 'Trigger a cloud redeploy via your configured Deploy Hook? All data, members, and keys stay intact.',
-      confirmText: lang === 'zh' ? '确认触发部署' : 'Deploy now',
-    });
-    if (!ok) return;
-    await withBtnLoading(triggerBtn, async () => {
-      try {
-        const res = await adminReq('/api/admin/upgrade', { method: 'POST', body: '{}' });
-        upgradePollState = {
-          phase: 'running',
-          msg: lang === 'zh'
-            ? '已触发云端构建部署（' + (res.targetHost || 'Webhook') + '），正在监听新版本上线…'
-            : 'Deploy triggered (' + (res.targetHost || 'Webhook') + '), waiting for the new version to come online…',
-        };
-        renderUpgradeModal();
-        startUpgradeHealthPoll(curVer);
-      } catch (err) {
-        upgradePollState = { phase: 'err', msg: err.message || (lang === 'zh' ? '触发失败' : 'Trigger failed') };
-        renderUpgradeModal();
-      }
-    });
-    return;
-  }
-  if (e.target.closest('#reloadAfterUpgradeBtn')) {
-    location.reload();
-    return;
-  }
-  if (e.target.closest('#jumpDeployHookBtn')) {
-    closeUpgradeModal();
-    const adminOverlayEl = document.getElementById('adminOverlay');
-    const adminContentEl = document.getElementById('adminContent');
-    const adminAlreadyReady =
-      hasAdminAuth() &&
-      Boolean(adminOverlayEl?.classList.contains('open')) &&
-      adminContentEl?.style.display !== 'none';
-    if (adminAlreadyReady) {
-      activateAdminTab('rules');
-      focusAdminTargetField('deployHook');
-    } else {
-      pendingAdminTab = 'rules';
-      pendingAdminFocus = 'deployHook';
-      document.getElementById('adminBtn')?.click();
+
+function syncDeployButton() {
+  const btn = document.getElementById('triggerDeployHookBtn');
+  const url = document.getElementById('setDeployHookUrl').value.trim();
+  const token = document.getElementById('setDeployHookToken').value.trim();
+  btn.disabled = !savedDeployHookUrl || url !== savedDeployHookUrl || Boolean(token) ||
+    pendingClearDeployHookToken || btn.classList.contains('btn-loading');
+}
+for (const id of ['setDeployHookUrl', 'setDeployHookToken']) {
+  document.getElementById(id).addEventListener('input', () => {
+    syncDeployButton();
+    markRulesDirty();
+  });
+}
+document.getElementById('triggerDeployHookBtn').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  if (!hasAdminAuth() || btn.disabled) return;
+  const ok = await showConfirmDialog({
+    title: lang === 'zh' ? '触发部署' : 'Trigger deployment',
+    message: lang === 'zh' ? '确定向已保存的部署地址发送请求吗？' : 'Send a request to the saved deployment URL?',
+    confirmText: lang === 'zh' ? '确认部署' : 'Deploy',
+  });
+  if (!ok || btn.disabled) return;
+  await withBtnLoading(btn, async () => {
+    try {
+      await adminReq('/api/admin/upgrade', { method: 'POST', body: '{}' });
+      showToast(lang === 'zh' ? '部署请求已发送，请在部署平台查看进度。' : 'Request sent. Check your deployment provider for progress.');
+    } catch (err) {
+      showToast(err.message, 'err');
     }
-  }
+  });
+  syncDeployButton();
 });
 document.getElementById('clearDeployHookTokenBtn')?.addEventListener('click', () => {
   pendingClearDeployHookToken = true;
+  syncDeployButton();
+  markRulesDirty();
   const inp = document.getElementById('setDeployHookToken');
   if (inp) {
     inp.value = '';
@@ -1391,7 +1337,6 @@ document.getElementById('adminBtn').addEventListener('click', () => {
 });
 document.getElementById('closeAdmin').addEventListener('click', () => {
   pendingAdminTab = '';
-  pendingAdminFocus = '';
   if (typeof resetBatchQuotaEditor === 'function') resetBatchQuotaEditor();
   closeMinClientVerMenu(false);
   document.getElementById('adminOverlay').classList.remove('open');
@@ -1400,7 +1345,6 @@ document.getElementById('closeAdmin').addEventListener('click', () => {
 document.getElementById('adminOverlay').addEventListener('click', (e) => {
   if (e.target === e.currentTarget) {
     pendingAdminTab = '';
-    pendingAdminFocus = '';
     if (typeof resetBatchQuotaEditor === 'function') resetBatchQuotaEditor();
     closeMinClientVerMenu(false);
     document.getElementById('adminOverlay').classList.remove('open');
@@ -1409,7 +1353,6 @@ document.getElementById('adminOverlay').addEventListener('click', (e) => {
 });
 document.getElementById('adminLockBtn').addEventListener('click', async () => {
   pendingAdminTab = '';
-  pendingAdminFocus = '';
   if (typeof resetBatchQuotaEditor === 'function') resetBatchQuotaEditor();
   adminKey = '';
   const wasCookieAdmin = isAdminSession;
@@ -1508,6 +1451,8 @@ document.getElementById('createMemberBtn').addEventListener('click', async () =>
 });
 document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
   const btn = document.getElementById('saveSettingsBtn');
+  const familyStart = document.getElementById('setFamilyStartAt');
+  if (!familyStart.reportValidity()) return;
   const nextViewKey = document.getElementById('setViewKey').value.trim();
   const msg = document.getElementById('settingsMsg');
   await withBtnLoading(btn, async () => {
@@ -1516,6 +1461,8 @@ document.getElementById('saveSettingsBtn').addEventListener('click', async () =>
         method: 'PATCH',
         body: JSON.stringify({
           boardTitle: document.getElementById('setBoardTitle').value.trim(),
+          // Send the wall time unchanged. The server interprets it in UTC+8, independent of browser timezone.
+          ...(familyStart.value === familyStart.dataset.savedValue ? {} : { familyStartAt: familyStart.value || null }),
           overQuotaAction: document.getElementById('setOverQuotaAction')?.value || 'notify',
           autoLockRequireFullSync: Boolean(document.getElementById('setAutoLockRequireFullSync')?.checked),
           boardAccessMode: document.getElementById('setAccessMode')?.value === 'cli-only' ? 'cli-only' : 'public',
@@ -1549,15 +1496,9 @@ document.getElementById('saveSettingsBtn').addEventListener('click', async () =>
       }
       const dhClrBtn = document.getElementById('clearDeployHookTokenBtn');
       if (dhClrBtn) dhClrBtn.style.display = saveRes?.settings?.deployHookTokenConfigured ? 'inline-flex' : 'none';
-      if (releaseCheckInfo && saveRes?.settings) {
-        const savedHook = String(saveRes.settings.deployHookUrl || '').trim();
-        releaseCheckInfo.deployHookConfigured = Boolean(savedHook);
-        try {
-          releaseCheckInfo.deployHookHost = savedHook ? new URL(savedHook).hostname : '';
-        } catch {
-          releaseCheckInfo.deployHookHost = '';
-        }
-      }
+      savedDeployHookUrl = saveRes.settings.deployHookUrl || '';
+      syncDeployButton();
+      setFamilyStartAtInput(saveRes.settings.familyStartAt);
       const minVerInput = document.getElementById('setMinClientVer');
       if (minVerInput && saveRes?.settings) {
         minVerInput.value = saveRes.settings.minClientVersion || '';

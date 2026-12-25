@@ -6,8 +6,9 @@ import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { mkdirSync } from 'node:fs';
 import { promisify } from 'node:util';
+import { observedAccountHash, readAccountWindows } from './account-windows.mjs';
 import { normalizeSha256Hex } from './account.mjs';
-import { extractLocalSubscriptionQuota, readLocalQuotaCache, resolveAgyCliBinary, writeLocalQuotaCache } from './quota.mjs';
+import { extractLocalSubscriptionQuota, mergeUsageBuckets, readLocalQuotaCache, resolveAgyCliBinary, withQuotaCacheLock, writeLocalQuotaCache } from './quota.mjs';
 import { QUOTA_WINDOWS } from './quota-windows.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -33,18 +34,27 @@ function parseJsonObject(raw) {
   return null;
 }
 
-function parseUsageText(raw) {
+// Return only a small public error code. AGY's raw error text may be private.
+function usageErrorCode(raw) {
   const text = String(raw || '');
+  if (/\bSUBSCRIPTION_REQUIRED\b/i.test(text)) return 'subscription-required';
+  if (/\b(?:RESOURCE_EXHAUSTED|RATE_LIMIT(?:ED|_EXCEEDED)?|TOO MANY REQUESTS|HTTP\s*429)\b/i.test(text)) return 'rate-limited';
+  if (/\b(?:PERMISSION_DENIED|FORBIDDEN|HTTP\s*403)\b/i.test(text)) return 'forbidden';
+  return '';
+}
+
+function parseUsageText(raw) {
+  const text = String(raw || '').replace(/\x1b\[[0-9;]*m/g, '');
   const quota = {};
   const patterns = [
     [/gemini[^\n]*(?:5h|5-hour|five.?hour)[^\n]*?(\d+(?:\.\d+)?)%/i, 'gemini-5h'],
     [/gemini[^\n]*(?:weekly|week)[^\n]*?(\d+(?:\.\d+)?)%/i, 'gemini-weekly'],
-    [/(?:claude|third.?party|3p)[^\n]*(?:5h|5-hour|five.?hour)[^\n]*?(\d+(?:\.\d+)?)%/i, 'claude-5h'],
-    [/(?:claude|third.?party|3p)[^\n]*(?:weekly|week)[^\n]*?(\d+(?:\.\d+)?)%/i, 'claude-weekly'],
+    [/(?:claude|third.?party|3p)[^\n]*(?:5h|5-hour|five.?hour)[^\n]*?(\d+(?:\.\d+)?)%/i, '3p-5h'],
+    [/(?:claude|third.?party|3p)[^\n]*(?:weekly|week)[^\n]*?(\d+(?:\.\d+)?)%/i, '3p-weekly'],
   ];
   for (const [pattern, id] of patterns) {
     const match = text.match(pattern);
-    if (match) quota[id] = { remaining_fraction: Math.max(0, Math.min(1, Number(match[1]) / 100)) };
+    if (match && Number(match[1]) <= 100) quota[id] = { remaining_fraction: Number(match[1]) / 100 };
   }
   return Object.keys(quota).length ? { quota, plan_tier: '' } : null;
 }
@@ -52,7 +62,8 @@ function parseUsageText(raw) {
 export function parseUsage(raw) {
   const json = parseJsonObject(raw);
   const root = json?.command?.data || json?.data || json;
-  if (root && !json?.error && !root?.error && json?.success !== false && json?.status !== 'ERROR') {
+  if (usageErrorCode(raw) || json?.error || root?.error || json?.success === false || json?.status === 'ERROR') return null;
+  if (root) {
     const quota = {};
     const groups = Array.isArray(root.groups) ? root.groups : [];
     for (const group of groups) {
@@ -60,6 +71,7 @@ export function parseUsage(raw) {
         if (!bucket || bucket.disabled) continue;
         const id = bucket.id || bucket.bucketId || bucket.bucket_id;
         const fraction = bucket.remaining_fraction ?? bucket.remainingFraction;
+        if (typeof fraction !== 'number' && (typeof fraction !== 'string' || !fraction.trim())) continue;
         if (!QUOTA_WINDOWS.some((window) => window.id === id) || !Number.isFinite(Number(fraction))) continue;
         const value = Number(fraction);
         if (value < 0 || value > 1) continue;
@@ -67,6 +79,7 @@ export function parseUsage(raw) {
       }
     }
     if (Object.keys(quota).length) return { quota, plan_tier: root.plan_tier || root.planTier || '' };
+    return null;
   }
   return parseUsageText(raw);
 }
@@ -82,7 +95,7 @@ function storeSnapshot({ home, expectedEmailHash, parsed, now = Date.now() }) {
     source: 'agy-usage',
     observedAt: now,
     updatedAt: now,
-    buckets: parsed.quota,
+    buckets: mergeUsageBuckets(parsed.quota, accounts[key], now),
   };
   writeLocalQuotaCache({
     ...(previous && typeof previous === 'object' ? previous : {}),
@@ -122,13 +135,20 @@ export async function refreshOfficialQuota(options = {}) {
       encoding: 'utf8',
       env: safeEnv(options.env || process.env),
     });
-    const parsed = parseUsage(`${result.stdout || ''}\n${result.stderr || ''}`);
-    if (!parsed) return failure('invalid-response');
-    const quota = storeSnapshot({ home, expectedEmailHash: options.expectedEmailHash, parsed, now: options.now || Date.now() });
-    return quota ? { captured: true, reason: 'captured', quota } : failure('empty-quota');
+    const raw = `${result.stdout || ''}\n${result.stderr || ''}`;
+    const parsed = parseUsage(raw);
+    if (!parsed) return failure(usageErrorCode(raw) || 'invalid-response');
+    const expected = normalizeSha256Hex(options.expectedEmailHash);
+    return await withQuotaCacheLock(home, () => {
+      // An account check can finish while AGY is running or the cache is locked.
+      const now = options.now || Date.now();
+      if (expected && observedAccountHash(now, readAccountWindows({ home })) !== expected) return failure('account-changed');
+      const quota = storeSnapshot({ home, expectedEmailHash: expected, parsed, now });
+      return quota ? { captured: true, reason: 'captured', quota } : failure('empty-quota');
+    });
   } catch (error) {
     if (error?.killed || error?.code === 'ETIMEDOUT') return failure('timeout');
-    return failure('usage-failed');
+    return failure(usageErrorCode(error?.stderr) || usageErrorCode(error?.stdout) || 'usage-failed');
   }
 }
 

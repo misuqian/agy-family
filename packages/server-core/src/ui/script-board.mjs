@@ -374,7 +374,6 @@ async function loadMemberDetail(memberId, opts) {
     const isSubMode = q.quotaMode === 'subscription';
     const quotaPct = q.quotaPct ?? 100;
     const tb = d.tokensBreakdown || {};
-    const curServerVer = d.serverVersion || boardServerVersion || adminServerVersion || '';
 
     const subPoolItem = (lbl, poolObj) => {
       if (!poolObj || !poolObj.available) return '';
@@ -672,7 +671,7 @@ async function loadMemberDetail(memberId, opts) {
           const plat = dev.platform || '';
           const devKind = dev.clientKind || d.lastClientKind || '';
           const devVer = dev.clientVersion || d.lastClientVersion || '';
-          const devVerBadge = renderClientVersionTag(devKind, devVer, curServerVer);
+          const devVerBadge = renderClientVersionTag(devKind, devVer);
           const geoTxt = dev.country ? (dev.city ? dev.country + ' · ' + dev.city : dev.country) : '';
           const netTxt = dev.maskedIp
             ? dev.maskedIp + (geoTxt ? ' (' + geoTxt + ')' : '')
@@ -893,9 +892,9 @@ function renderMemberRows(d, opts) {
         '<ol class="empty-steps">' +
           '<li>1. ' + esc(lang === 'zh' ? '点击右上角或下方「家庭组管理」，输入管理员密钥解锁控制台' : 'Click Manage family and unlock with AGY_FAMILY_ADMIN_KEY') + '</li>' +
           '<li>2. ' + esc(lang === 'zh' ? '添加家庭成员（最多 6 人：1 位管理员 + 5 位成员，配额比例留空自动均分）' : 'Add up to 6 members (leave quota blank for automatic equal split)') + '</li>' +
-          '<li>3. ' + esc(lang === 'zh' ? '复制一行接入命令发给成员，粘贴执行后 IDE 与 CLI 自动同步并启用 /family' : 'Send each member their 1-line command to sync IDE & CLI automatically') + '</li>' +
+          '<li>3. ' + esc(lang === 'zh' ? '将专属邀请命令发给成员，加入时会自动安装 Hook' : 'Send each member their private setup command. Joining installs the hooks automatically.') + '</li>' +
         '</ol>' +
-        '<div class="empty-code mono">npm i -g agy-family &amp;&amp; agy-family join "agyfam://join?d=..."</div>' +
+        '<div class="empty-code mono">agy-family join "agyfam://join?d=..."</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
           '<button class="btn btn-primary" id="emptyOpenAdminBtn">' + esc(lang === 'zh' ? '打开家庭组管理，添加成员' : 'Open Family Manager') + '</button>' +
           '<button class="btn" id="emptyOpenGuideBtn">' + esc(t('guideBtn')) + '</button>' +
@@ -1052,9 +1051,9 @@ function renderMemberRows(d, opts) {
     const lockTag = renderMemberLockTag(m.lock);
     // Only surface non-normal account states as loud pills on Row 1; verified accounts show a clean green check beside email on Row 2.
     const acctAlertTag = m.accountStatus === 'mismatch'
-      ? '<span class="ntag ntag-warn" title="' + esc(lang === 'zh' ? '当前已切换到其他 Google 账号，期间用量自动免计' : 'Switched to a non-family Google account; usage excluded') + '">' + esc(t('acctMismatch')) + '</span>'
+      ? '<span class="ntag ntag-warn" title="' + esc(lang === 'zh' ? '最近同步时 AGY 登录邮箱与绑定邮箱不匹配，期间用量不计入' : 'AGY email did not match at the last sync. Usage excluded.') + '">' + esc(t('acctMismatch')) + '</span>'
       : m.accountStatus === 'unknown'
-        ? '<span class="ntag ntag-gray" title="' + esc(lang === 'zh' ? '已绑定邮箱指纹，等待客户端下次同步核验' : 'Email bound; awaiting next client sync') + '">' + esc(t('acctPending')) + '</span>'
+        ? '<span class="ntag ntag-gray" title="' + esc(lang === 'zh' ? '尚未收到有效的 AGY 账号检查结果，暂停计入用量' : 'Waiting for a valid AGY account check. Usage paused.') + '">' + esc(t('acctPending')) + '</span>'
         : '';
 
     const quotaSuffix = isZeroQuota
@@ -1179,7 +1178,7 @@ function renderMemberRows(d, opts) {
     subParts.push((lang === 'zh' ? '参考 ' : 'ref ') + fmtUsd(m.usedUsd));
 
     const verifiedCheckSvg = '<span class="acct-check-ico" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.2L7.1 10.1L11 6.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
-    const verifiedTip = lang === 'zh' ? 'SHA-256 指纹已核验为家庭组绑定邮箱' : 'Verified Google Family email SHA-256';
+    const verifiedTip = lang === 'zh' ? '最近同步时 AGY 登录邮箱与绑定邮箱一致' : 'The AGY email matched at the last sync';
     const emailRowItem = m.emailHint
       ? '<span class="member-email-item mono"' + (m.accountStatus === 'verified' ? ' title="' + esc(verifiedTip) + '"' : '') + '>' +
           (m.accountStatus === 'verified' ? verifiedCheckSvg : '') +
@@ -1188,8 +1187,7 @@ function renderMemberRows(d, opts) {
       : (m.accountStatus === 'verified'
           ? '<span class="member-email-item" style="color:var(--good)" title="' + esc(verifiedTip) + '">' + verifiedCheckSvg + '<span>' + esc(lang === 'zh' ? '家庭组号已核验' : 'Family acct verified') + '</span></span>'
           : '');
-    const curServerVer = d.serverVersion || boardServerVersion || adminServerVersion || '';
-    const clientVerTag = renderClientVersionTag(m.lastClientKind, m.lastClientVersion, curServerVer, { showUnknown: Boolean(m.lastSeenAt) });
+    const clientVerTag = renderClientVersionTag(m.lastClientKind, m.lastClientVersion);
 
     const fmtDevDate = (ms) => {
       if (!ms || !Number.isFinite(Number(ms))) return '';
@@ -1487,10 +1485,6 @@ function buildQuotaTipHtml(memberId) {
 }
 
 function renderBoard(d, opts) {
-  if (d.serverVersion) {
-    boardServerVersion = d.serverVersion;
-    syncDisplayedVersion(d.serverVersion);
-  }
   const title = d.boardTitle || 'Antigravity 家庭组';
   document.getElementById('boardTitle').textContent = title;
   document.title = title;

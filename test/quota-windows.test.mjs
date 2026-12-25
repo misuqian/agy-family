@@ -44,11 +44,11 @@ test('each quota window keeps its own age and origin on partial, delayed and rep
   const { master, setTime, board } = fixture(t);
   await master({ 'gemini-weekly': { remainingFraction: 0.8 }, '3p-weekly': { remainingFraction: 0.4 } });
   setTime(start + 3 * hour);
-  await master({ 'gemini-weekly': { remainingFraction: 0.55 } }, 'agy-family-statusline');
+  await master({ 'gemini-weekly': { remainingFraction: 0.55 } }, 'agy-usage');
   const snapshot = (await board()).masterSubscriptionQuota;
   assert.equal(snapshot.windowObservedAt['3p-weekly'], start);
   assert.equal(snapshot.windowObservedAt['gemini-weekly'], start + 3 * hour);
-  assert.equal(snapshot.windowSource['gemini-weekly'], 'agy-family-statusline');
+  assert.equal(snapshot.windowSource['gemini-weekly'], 'agy-usage');
   assert.equal(snapshot.windowSource['3p-weekly'], 'agy-usage');
   assert.equal(snapshot.windowStale['3p-weekly'], true);
   assert.equal(snapshot.windowStale['gemini-weekly'], false);
@@ -168,7 +168,7 @@ test('a verified member refresh can replace an older, exhausted master window bu
       buckets: [],
       subscriptionQuota: {
         emailHash: hashEmailSha256(peer),
-        source: 'agy-family-statusline',
+        source: 'agy-usage',
         buckets: { 'gemini-weekly': { remainingFraction: 0.76, resetTime } },
       },
     },
@@ -176,7 +176,7 @@ test('a verified member refresh can replace an older, exhausted master window bu
   );
   const refreshed = (await board()).masterSubscriptionQuota;
   assert.equal(refreshed.gemini.weeklyPct, 76);
-  assert.equal(refreshed.windowSource['gemini-weekly'], 'agy-family-statusline');
+  assert.equal(refreshed.windowSource['gemini-weekly'], 'agy-usage');
   assert.equal(refreshed.windowStale['3p-weekly'], true);
   setTime(start + 3 * hour + 1000);
   await request('/api/admin/master-quota', { source: 'manual', thirdPartyWeeklyPct: 51 });

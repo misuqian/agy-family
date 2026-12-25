@@ -5,10 +5,10 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { AGY_FAMILY_VERSION, buildSyncPayload, getOrCreateSharedDeviceId } from '../../core/src/index.mjs';
+import { AGY_FAMILY_VERSION, buildSyncPayload, getOrCreateSharedDeviceId, listMasterConfigs, withSqliteFileLock } from '../../core/src/index.mjs';
 import { checkActiveAccount, readAccountWindows } from '../../core/src/account-windows.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../../core/src/fs-json.mjs';
-import { readClientMemberships, resolveMembershipStateDir } from './client-state.mjs';
+import { readClientMemberships, resolveMembershipStateDir, stageLocalTurnSnapshot } from './client-state.mjs';
 
 export const REPORT_INTERVAL_MS = 5 * 60 * 1000;
 export const QUOTA_CHANGE_THRESHOLD = 0.01;
@@ -154,54 +154,58 @@ export async function runLocalQuotaStats({ home = homedir(), cfg, now = Date.now
     now,
   });
   if (result.scan?.nextCache && result.scan.cacheDirty !== false) writeJsonAtomic(join(stateDir, 'scan-cache.json'), result.scan.nextCache, 0o600);
+  const pendingBuckets = await stageLocalTurnSnapshot({ home, cfg, ...result });
   const totals = estimateLocalTotals(result.payload.buckets);
   const fingerprint = reportFingerprint(result.payload, totals);
   const changed = previous?.fingerprint !== fingerprint;
-  const stats = { version: 1, updatedAt: now, changed, accountStatus: result.stats.accountStatus, bucketCount: result.payload.buckets.length, ...totals, fingerprint };
+  const stats = { version: 1, updatedAt: now, changed, pendingBuckets, accountStatus: result.stats.accountStatus, bucketCount: result.payload.buckets.length, ...totals, fingerprint };
   writeJsonAtomic(localStatsPath(home, cfg), stats, 0o600);
-  if (notify) maybeShowQuotaReminder({ home, cfg, result: readLastResult(home, cfg), totals, now, platform });
+  if (notify && result.stats.accountStatus === 'verified') maybeShowQuotaReminder({ home, cfg, result: readLastResult(home, cfg), totals, now, platform });
   return { skipped: '', stats, payload: result.payload, scan: result.scan };
 }
 
-function quotaBaseUsd(home, memberships = []) {
-  const values = [];
-  for (const cfg of memberships) {
-    const result = readLastResult(home, cfg);
-    const candidates = [
-      result?.pool?.todayCapUsd,
-      result?.pool?.totalCapUsd,
-      result?.member?.dailyCapUsd,
-      result?.member?.weeklyCapUsd,
-    ];
-    for (const value of candidates) if (Number(value) > 0) values.push(Number(value));
-  }
-  return values.length ? Math.max(...values) : 0;
+// Use the family reference budget only. AGY reports a remaining percentage,
+// so the cost of local steps cannot identify an exact drop in that percentage.
+function quotaBaseUsd(home, cfg) {
+  const pool = readLastResult(home, cfg)?.pool;
+  const total = Number(pool?.todayCapUsd ?? pool?.totalCapUsd);
+  return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
-export async function triggerHookReport({ home = homedir(), cliPath, now = Date.now(), spawnFn = spawn, force = false, localUsd = null, quotaBase = 0 } = {}) {
+export async function triggerHookReport({
+  home = homedir(), cliPath, now = Date.now(), spawnFn = spawn, force = false,
+  localUsd = null, quotaBase = 0, scope = '', beforeReport,
+} = {}) {
   if (!cliPath) return { started: false, reason: 'missing-cli-path' };
   const path = hookReportStatePath(home);
-  const previous = readJsonSafe(path) || {};
-  const lastReportAt = Number(previous.lastReportAt) || 0;
-  const threshold = Number(quotaBase) > 0 && Number(localUsd) >= 0
-    ? Number(quotaBase) * QUOTA_CHANGE_THRESHOLD
-    : 0;
-  const lastReportedUsd = Number(previous.lastReportedUsd);
-  const usageDelta = Number.isFinite(lastReportedUsd) && Number(localUsd) >= 0 ? Number(localUsd) - lastReportedUsd : 0;
-  const thresholdReached = threshold > 0 && usageDelta >= threshold;
-  if (!force && !thresholdReached && lastReportAt > 0 && now - lastReportAt < REPORT_INTERVAL_MS) {
-    return { started: false, reason: 'report-interval', lastReportAt, thresholdReached, usageDelta, threshold };
-  }
-  const next = {
-    ...previous,
-    lastAttemptAt: now,
-    lastReportAt: now,
-    lastReportedUsd: Number(localUsd) >= 0 ? Number(localUsd) : previous.lastReportedUsd,
-    quotaBaseUsd: Number(quotaBase) > 0 ? Number(quotaBase) : previous.quotaBaseUsd || 0,
-    version: 1,
-  };
-  writeJsonAtomic(path, next, 0o600);
+  // Stop may arrive simultaneously from several AGY sessions. Reserve the
+  // batch before launching either CLI process, without locking the local scan.
+  const lockFile = join(stateRoot(home), 'hook-report.lock.db');
+  const claim = await withSqliteFileLock(lockFile, () => {
+    const previous = readJsonSafe(path) || {};
+    const lastReportAt = Number(previous.lastReportAt) || 0;
+    const hasReading = Number.isFinite(localUsd) && localUsd >= 0;
+    const threshold = hasReading && quotaBase > 0 ? quotaBase * QUOTA_CHANGE_THRESHOLD : 0;
+    const sameScope = (previous.scope || '') === scope;
+    const usageDelta = hasReading && sameScope && Number.isFinite(previous.lastReportedUsd)
+      ? localUsd - previous.lastReportedUsd : 0;
+    const thresholdReached = threshold > 0 && usageDelta >= threshold;
+    const detail = { thresholdReached, usageDelta, threshold };
+    if (!force && !thresholdReached && lastReportAt > 0 && now >= lastReportAt && now - lastReportAt < REPORT_INTERVAL_MS) {
+      return { started: false, reason: 'report-interval', lastReportAt, ...detail };
+    }
+    writeJsonAtomic(path, {
+      version: 1, lastAttemptAt: now, lastReportAt: now,
+      scope: hasReading ? scope : previous.scope,
+      lastReportedUsd: hasReading ? localUsd : previous.lastReportedUsd,
+      quotaBaseUsd: quotaBase,
+    }, 0o600);
+    return { started: true, lastReportAt: now, ...detail, previous };
+  });
+  if (!claim.started) return claim;
+  const { previous, ...report } = claim;
   try {
+    await beforeReport?.();
     const child = spawnFn(process.execPath, [cliPath, 'sync', '--refresh-quota', '--quiet'], {
       cwd: home,
       detached: true,
@@ -210,38 +214,49 @@ export async function triggerHookReport({ home = homedir(), cliPath, now = Date.
       env: { ...process.env, AGY_FAMILY_HOOK_CHILD: '1' },
     });
     child.unref?.();
-    return { started: true, lastReportAt: now, thresholdReached, usageDelta, threshold };
+    return report;
   } catch (error) {
-    writeJsonAtomic(path, { ...previous, lastAttemptAt: now, lastReportAt: previous.lastReportAt || 0, error: safeText(error?.message || error) }, 0o600);
-    return { started: false, reason: 'spawn-failed', error: safeText(error?.message || error) };
+    const message = safeText(error?.message || error);
+    await withSqliteFileLock(lockFile, () => {
+      if (readJsonSafe(path)?.lastReportAt === now) {
+        writeJsonAtomic(path, { ...previous, lastAttemptAt: now, error: message }, 0o600);
+      }
+    });
+    return { started: false, reason: 'spawn-failed', error: message };
   }
 }
 
 export async function runStopHookLocal({ home = homedir(), cliPath = '', platform = process.platform, now = Date.now(), quiet = true, spawnFn = spawn } = {}) {
   const memberships = readClientMemberships(home).memberships.filter((m) => m?.url && m?.token);
   const results = [];
-  let localUsd = 0;
+  if (!memberships.length && !listMasterConfigs({ home }).length) {
+    if (!quiet) console.log('No joined family membership to scan.');
+    return { skipped: '', accountChecked: false, results, report: { started: false, reason: 'not-joined' } };
+  }
+  let localUsd = null;
+  let quotaBase = 0;
+  let scope = '';
   for (const cfg of memberships) {
     try {
       const stats = await runLocalQuotaStats({ home, cfg, now, platform, notify: true });
       results.push({ id: cfg.id || cfg.memberId || cfg.url, stats: stats.skipped || 'ok' });
-      localUsd += Number(stats.stats?.usd) || 0;
+      if (stats.stats?.accountStatus === 'verified' && stats.scan?.complete) {
+        localUsd = stats.stats.usd;
+        quotaBase = quotaBaseUsd(home, cfg);
+        scope = JSON.stringify([cfg.id, cfg.memberId, cfg.expectedEmailHash, cfg.familyStartAt, cfg.usageSince]);
+      }
     } catch (error) {
       results.push({ id: cfg.id || cfg.memberId || cfg.url, stats: 'error', error: safeText(error?.message || error) });
     }
   }
-  const quotaBase = quotaBaseUsd(home, memberships);
-  const state = readJsonSafe(hookReportStatePath(home)) || {};
-  const previousUsd = Number(state.lastReportedUsd);
-  const thresholdReached = quotaBase > 0 && Number.isFinite(previousUsd) && localUsd - previousUsd >= quotaBase * QUOTA_CHANGE_THRESHOLD;
-  const lastReportAt = Number(state.lastReportAt) || 0;
-  const reportIntervalReached = !lastReportAt || now - lastReportAt >= REPORT_INTERVAL_MS;
-  const accountCheckRequired = reportIntervalReached || thresholdReached;
-  // Mark Hook-triggered checks as automatic even when force bypasses the
-  // interval. The detached sync child also checks the account, so retaining
-  // this timestamp prevents a duplicate `agy login --status` in one Hook run.
-  const account = await checkActiveAccount({ home, automatic: true, force: accountCheckRequired, now });
-  const report = await triggerHookReport({ home, cliPath, now, localUsd, quotaBase, force: thresholdReached, spawnFn });
-  if (!quiet && results.length === 0) console.log('No joined family membership to scan.');
-  return { skipped: '', accountChecked: Boolean(account.checked), results, report };
+  let accountChecked = false;
+  const report = await triggerHookReport({
+    home, cliPath, now, localUsd, quotaBase, scope, spawnFn,
+    beforeReport: async () => {
+      // The child reuses this automatic check, including an unsuccessful result.
+      const account = await checkActiveAccount({ home, automatic: true, force: true, now });
+      accountChecked = account.checked;
+    },
+  });
+  return { skipped: '', accountChecked, results, report };
 }

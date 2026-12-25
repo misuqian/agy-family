@@ -1,15 +1,13 @@
-// Sync workers may run in different processes. A single durable row coalesces turns;
-// acknowledging its revision can never delete a turn queued during an upload.
-import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, rmSync, watch } from 'node:fs';
+// Shared local locks and error reporting. Stop saves usage to the member's
+// pending-buckets.json. Only a later eligible Stop or the CLI can upload it.
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readJsonSafe, writeJsonAtomic } from '../../core/src/fs-json.mjs';
 import { loadSqliteSync } from '../../core/src/quiet-sqlite-warning.mjs';
 import { withSqliteFileLock } from '../../core/src/quota.mjs';
-import { claimAutoSyncSlot, resolveSyncIntervalSeconds } from '../../core/src/sync-interval.mjs';
 
 const resolveStateDir = (home, stateDir = '') => stateDir || join(home, '.config', 'agy-family');
 
@@ -22,13 +20,6 @@ export function hasHttpProxyEnv(env = process.env) {
 
 export function supportsNodeUseEnvProxy() {
   return Boolean(process.allowedNodeEnvironmentFlags?.has?.('--use-env-proxy'));
-}
-
-export function withNodeEnvProxy(env = process.env) {
-  if (!env || typeof env !== 'object') return env;
-  if (env.NODE_USE_ENV_PROXY !== undefined) return env;
-  if (!hasHttpProxyEnv(env) || !supportsNodeUseEnvProxy()) return env;
-  return { ...env, NODE_USE_ENV_PROXY: '1' };
 }
 
 function lastSyncErrorPath(home, stateDir = '') {
@@ -81,70 +72,10 @@ export function readLastSyncError({ home = homedir(), stateDir = '' } = {}) {
   };
 }
 
-function openLocalDb(home, name, stateDir = '', { readOnly = false } = {}) {
-  const { DatabaseSync } = loadSqliteSync();
-  const dir = resolveStateDir(home, stateDir);
-  if (!readOnly) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-  }
-  const path = join(dir, name);
-  const db = readOnly ? new DatabaseSync(path, { readOnly: true, timeout: 1000 }) : new DatabaseSync(path);
-  if (!readOnly) {
-    try {
-      chmodSync(path, 0o600);
-    } catch {
-      // Ignore chmod failures on non-POSIX systems.
-    }
-  }
-  return db;
-}
-
-// No network or asynchronous work inside a queue transaction.
-function queue(home, create, fn, stateDir = '') {
-  const dir = resolveStateDir(home, stateDir);
-  if (!create && !existsSync(join(dir, 'pending-sync.db'))) return;
-  const db = openLocalDb(home, 'pending-sync.db', dir);
-  try {
-    db.exec(`PRAGMA busy_timeout=2000; BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY CHECK (id = 1), scope TEXT,
-        revision TEXT, worker TEXT, pid INTEGER, lease_until INTEGER DEFAULT 0, failures INTEGER DEFAULT 0, retry_at INTEGER DEFAULT 0)`);
-    const result = fn(db, db.prepare('SELECT * FROM pending WHERE id = 1').get());
-    db.exec('COMMIT');
-    return result;
-  } finally {
-    db.close();
-  }
-}
-
-export function inspectPendingSyncQueue({ home = homedir(), stateDir = '', now = Date.now() } = {}) {
-  const dir = resolveStateDir(home, stateDir);
-  const dbPath = join(dir, 'pending-sync.db');
-  if (!existsSync(dbPath)) return null;
-  let db;
-  try {
-    db = openLocalDb(home, 'pending-sync.db', dir, { readOnly: true });
-    const row = db.prepare('SELECT * FROM pending WHERE id = 1').get();
-    if (!row) return null;
-    const workerAlive = Boolean(row.lease_until > now && alive(row.pid));
-    return {
-      queued: true,
-      failures: Number(row.failures) || 0,
-      retryAt: Number(row.retry_at) || 0,
-      workerAlive,
-      pid: row.pid ? Number(row.pid) : null,
-    };
-  } catch {
-    return null;
-  } finally {
-    try {
-      db?.close();
-    } catch {}
-  }
-}
-
-export function cancelPendingSync(home = homedir(), { stateDir = '' } = {}) {
-  clearLastSyncError({ home, stateDir });
-  queue(home, false, (db) => db.exec('DELETE FROM pending'), stateDir);
+export function inspectPendingSyncQueue({ home = homedir(), stateDir = '' } = {}) {
+  const saved = readJsonSafe(join(resolveStateDir(home, stateDir), 'pending-buckets.json'));
+  return Array.isArray(saved?.buckets) && saved.buckets.length
+    ? { queued: true, pendingBuckets: saved.buckets.length } : null;
 }
 
 export function pendingScope(cfg) {
@@ -152,279 +83,15 @@ export function pendingScope(cfg) {
   return cfg.syncScope || createHash('sha256').update(JSON.stringify([cfg.url.replace(/\/+$/, ''), cfg.token])).digest('hex');
 }
 
-function alive(pid) {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err.code === 'EPERM';
-  }
-}
-
-export function wakePendingSync({
-  home = homedir(),
-  cfg,
-  cliPath,
-  stateDir = '',
-  membershipId = '',
-  executable = process.execPath,
-  spawnFn = spawn,
-  enqueue = false,
-}) {
-  const scope = pendingScope(cfg);
-  if (!scope || !cliPath) return;
-  const dir = stateDir || (cfg?.stateDir && /^memberships\/[a-zA-Z0-9_-]{1,64}$/.test(cfg.stateDir)
-    ? join(home, '.config', 'agy-family', cfg.stateDir)
-    : '');
-  const resolvedDir = resolveStateDir(home, dir);
-
-  // Fast read-only preflight when recovering (enqueue === false): skip acquiring any write
-  // transaction if no pending row exists or an active worker lease is already alive.
-  if (!enqueue) {
-    const dbPath = join(resolvedDir, 'pending-sync.db');
-    if (!existsSync(dbPath)) return;
-    let roDb;
-    try {
-      roDb = openLocalDb(home, 'pending-sync.db', resolvedDir, { readOnly: true });
-      const snap = roDb.prepare('SELECT scope, pid, lease_until FROM pending WHERE id = 1').get();
-      if (!snap || snap.scope !== scope || (snap.lease_until > Date.now() && alive(snap.pid))) {
-        return;
-      }
-    } catch {
-      // Fall through to transactional recovery if table is mid-init.
-    } finally {
-      try {
-        roDb?.close();
-      } catch {}
-    }
-  }
-
-  const targetMembershipId = membershipId || (cfg?.id ? String(cfg.id) : '');
-  // Single atomic transaction for enqueue + worker lease check/spawn.
-  queue(home, enqueue, (db, existingRow) => {
-    let row = existingRow;
-    if (enqueue) {
-      if (row && row.scope !== scope) {
-        db.exec('DELETE FROM pending');
-        row = null;
-      }
-      const nextRev = randomUUID();
-      db.prepare(`INSERT INTO pending (id, scope, revision) VALUES (1, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, retry_at=0`).run(scope, nextRev);
-      row = row ? { ...row, scope, revision: nextRev, retry_at: 0 } : { id: 1, scope, revision: nextRev, lease_until: 0, pid: null };
-    }
-    if (!row || row.scope !== scope || (row.lease_until > Date.now() && alive(row.pid))) return;
-    const worker = randomUUID();
-    // If spawning fails the committed revision stays available on the next CLI entry.
-    try {
-      const spawnArgs = targetMembershipId
-        ? [cliPath, 'drain-pending', worker, targetMembershipId]
-        : [cliPath, 'drain-pending', worker];
-      const nextEnv = withNodeEnvProxy(process.env);
-      const spawnOpts =
-        nextEnv !== process.env
-          ? { detached: true, stdio: 'ignore', windowsHide: true, env: nextEnv }
-          : { detached: true, stdio: 'ignore', windowsHide: true };
-      const child = spawnFn(executable, spawnArgs, spawnOpts);
-      child.on?.('error', () => {});
-      child.unref();
-      db.prepare('UPDATE pending SET worker=?, pid=?, lease_until=? WHERE id=1').run(
-        worker,
-        child.pid || null,
-        Date.now() + 120_000,
-      );
-    } catch {
-      /* Queued for recovery. */
-    }
-  }, dir);
-}
-
-function hasPendingQueueChanged(home, dir, expectedRow) {
-  if (!existsSync(join(dir, 'pending-sync.db'))) return true;
-  let roDb;
-  try {
-    roDb = openLocalDb(home, 'pending-sync.db', dir, { readOnly: true });
-    const snap = roDb.prepare('SELECT scope, revision, worker FROM pending WHERE id = 1').get();
-    if (!snap) return true;
-    return (
-      snap.worker !== expectedRow.worker ||
-      snap.revision !== expectedRow.revision ||
-      snap.scope !== expectedRow.scope
-    );
-  } catch {
-    return false;
-  } finally {
-    try {
-      roDb?.close();
-    } catch {}
-  }
-}
-
-function waitForPendingWakeOrDelay(home, dir, waitMs, expectedRow) {
-  if (!(waitMs > 0)) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    let watcher = null;
-    let debounceTimer = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (debounceTimer) clearTimeout(debounceTimer);
-      try {
-        watcher?.close();
-      } catch {}
-      resolve();
-    };
-    const timer = setTimeout(finish, waitMs);
-    try {
-      watcher = watch(dir, (_event, filename) => {
-        if (!filename || !String(filename).startsWith('pending-sync.db')) return;
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          if (hasPendingQueueChanged(home, dir, expectedRow)) {
-            finish();
-          }
-        }, 40);
-      });
-      watcher.on?.('error', () => {
-        try {
-          watcher?.close();
-        } catch {}
-        watcher = null;
-      });
-    } catch {
-      // Directory watch unavailable; fall back to timer.
-    }
-  });
-}
-
-export async function drainPendingSync({
-  home = homedir(),
-  stateDir = '',
-  worker,
-  getConfig,
-  sync,
-  stage = null,
-  now = Date.now,
-  wait = sleep,
-}) {
-  if (!worker) return;
-  const dir = resolveStateDir(home, stateDir);
-  let lastStagedRevision = '';
-  let lastStageCheckAt = 0;
-  const readOwn = () =>
-    queue(
-      home,
-      false,
-      (db, row) => {
-        if (row?.worker !== worker) return null;
-        db.prepare('UPDATE pending SET lease_until=? WHERE worker=?').run(Date.now() + 120_000, worker);
-        return row;
-      },
-      dir,
-    );
-  for (;;) {
-    const row = readOwn();
-    if (!row) return;
-    const cfg = getConfig();
-    if (pendingScope(cfg) !== row.scope) {
-      queue(home, false, (db) => db.prepare('DELETE FROM pending WHERE worker=?').run(worker), dir);
-      return;
-    }
-    const curNow = now();
-    let delay = row.retry_at - curNow;
-    const waitingBackoff = delay > 0;
-    if (!waitingBackoff) {
-      const slot = claimAutoSyncSlot({ home, stateDir: dir, now: curNow });
-      if (!slot.claimed) {
-        delay = slot.lastAutoSyncAt + slot.intervalSeconds * 1000 - curNow;
-        if (
-          typeof stage === 'function' &&
-          delay > 0 &&
-          (row.revision !== lastStagedRevision || curNow < lastStageCheckAt || curNow - lastStageCheckAt >= 30_000)
-        ) {
-          lastStagedRevision = row.revision;
-          lastStageCheckAt = curNow;
-          try {
-            const staged = await stage(cfg, () => {
-              if (!readOwn() || pendingScope(getConfig()) !== row.scope) {
-                throw new Error('Pending sync was cancelled.');
-              }
-            });
-            if (staged?.forceImmediate && !(Number(row.failures) > 0)) {
-              claimAutoSyncSlot({ home, stateDir: dir, now: now(), alreadyClaimed: true });
-              delay = 0;
-            }
-          } catch {
-            // Best-effort local staging; normal sync still runs when the throttle window ends.
-          }
-        }
-      }
-    }
-    if (delay > 0) {
-      const sliceMs = Math.min(delay, waitingBackoff ? 5_000 : 30_000);
-      if (wait === sleep && !waitingBackoff && typeof stage === 'function') {
-        await waitForPendingWakeOrDelay(home, dir, sliceMs, row);
-      } else {
-        await wait(sliceMs);
-      }
-      continue;
-    }
-    let complete = false;
-    let failureMsg = '';
-    let failureCode = '';
-    const renew = setInterval(() => {
-      try {
-        readOwn();
-      } catch {
-        /* Next checkpoint verifies ownership. */
-      }
-    }, 30_000);
-    try {
-      const assertCurrent = () => {
-        if (!readOwn() || pendingScope(getConfig()) !== row.scope) throw new Error('Pending sync was cancelled.');
-      };
-      const syncOut = await sync(cfg, assertCurrent);
-      complete = syncOut?.usageSyncComplete === true;
-      if (!complete) {
-        failureMsg = 'Partial usage sync (remaining buckets queued for retry)';
-      }
-    } catch (err) {
-      /* Network interruption: keep both the marker and acknowledged bucket hashes. */
-      failureMsg = err?.message || String(err || 'Background sync failed');
-      failureCode = err?.code || (err?.status ? `HTTP_${err.status}` : '');
-    } finally {
-      clearInterval(renew);
-    }
-    if (complete) {
-      clearLastSyncError({ home, stateDir: dir });
-    } else if (failureMsg && failureMsg !== 'Pending sync was cancelled.') {
-      recordLastSyncError({ home, stateDir: dir, error: failureMsg, code: failureCode, now: now() });
-    }
-    queue(
-      home,
-      false,
-      (db) => {
-        if (complete) {
-          db.prepare('DELETE FROM pending WHERE worker=? AND revision=?').run(worker, row.revision);
-          db.prepare('UPDATE pending SET failures=0, retry_at=0 WHERE worker=?').run(worker);
-        } else {
-          const base = resolveSyncIntervalSeconds({ home, stateDir: dir }) * 1000;
-          const backoff = Math.max(base, Math.min(15 * 60_000, base * 2 ** Math.min(row.failures, 8)));
-          db.prepare('UPDATE pending SET failures=failures+1, retry_at=? WHERE worker=?').run(now() + backoff, worker);
-        }
-      },
-      dir,
-    );
-  }
-}
-
-// Manual, watch, slash and background sync share the account ledger and checkpoints.
+// Manual sync, watch and local snapshots share the same checkpoints.
 // SQLite releases this separate writer lock automatically if the uploader exits.
-export async function withClientSyncLock(home, run, { stateDir = '' } = {}) {
-  const db = openLocalDb(home, 'upload-lock.db', stateDir);
+export async function withClientSyncLock(home, run, { stateDir = '', skipIfBusy = false } = {}) {
+  const { DatabaseSync } = loadSqliteSync();
+  const dir = resolveStateDir(home, stateDir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, 'upload-lock.db');
+  const db = new DatabaseSync(path);
+  try { chmodSync(path, 0o600); } catch {}
   try {
     for (;;) {
       try {
@@ -432,6 +99,7 @@ export async function withClientSyncLock(home, run, { stateDir = '' } = {}) {
         break;
       } catch (err) {
         if (err.errcode !== 5) throw err;
+        if (skipIfBusy) return null;
         await sleep(150);
       }
     }

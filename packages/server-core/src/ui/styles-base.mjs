@@ -132,75 +132,6 @@ export const STYLES_BASE = `  :root {
     color: var(--ink);
     white-space: nowrap;
   }
-  .version-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 22px;
-    padding: 0 7px;
-    border-radius: var(--r-pill);
-    background: var(--canvas-soft);
-    border: 1px solid var(--hairline);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--body);
-    line-height: 1;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
-  }
-  .version-pill:hover {
-    border-color: var(--hairline-strong);
-    background: var(--surface-card);
-    color: var(--ink);
-  }
-  .version-pill.has-update {
-    gap: 5px;
-    padding: 0 8px;
-    background: var(--primary-soft);
-    border-color: color-mix(in srgb, var(--primary) 34%, var(--hairline));
-    color: var(--primary);
-    font-weight: 600;
-  }
-  .version-pill.has-update:hover {
-    background: color-mix(in srgb, var(--primary) 18%, var(--surface-card));
-    border-color: var(--primary);
-    color: var(--primary);
-  }
-  .ver-update-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--primary);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 24%, transparent);
-    flex-shrink: 0;
-  }
-  .sidebar-ver {
-    display: block;
-    width: 100%;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--r-sm);
-    padding: 4px 6px;
-    font-size: 11px;
-    color: var(--muted);
-    text-align: center;
-    margin-top: 8px;
-    cursor: pointer;
-    transition: color .14s ease, background .14s ease, border-color .14s ease;
-  }
-  .sidebar-ver:hover {
-    color: var(--ink);
-    background: var(--hover);
-  }
-  .sidebar-ver.has-update {
-    color: var(--primary);
-    background: var(--primary-soft);
-    border-color: color-mix(in srgb, var(--primary) 32%, var(--hairline));
-    font-weight: 600;
-  }
   .sync-pill {
     display: inline-flex;
     align-items: center;
@@ -1112,6 +1043,19 @@ export const STYLES_BASE = `  :root {
   .settings-group.settings-group-list {
     padding: 0;
     overflow: hidden;
+  }
+  .family-start-field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .field.family-start-field input {
+    min-width: 0;
+    max-width: 265px;
   }
   .settings-grid-general {
     display: grid;

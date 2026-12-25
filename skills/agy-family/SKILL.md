@@ -1,77 +1,34 @@
 ---
 name: agy-family
-description: Deploy, manage, join, inspect, and troubleshoot agy-family — the zero-privacy-leak usage dashboard and fair-use quota guardrail for Google One / Antigravity family groups (Cloudflare Workers + D1, Docker, or Node SQLite). Use when the user asks to deploy or upgrade agy-family, host a family usage board, invite or remove family members, join via agyfam://join, bind master subscription quota, check or sync Antigravity usage, run /family commands, or diagnose sync, account mismatch, token, or risk alerts.
+description: Install, deploy or operate the misuqian/agy-family dashboard. Use for invitations, joining, AGY account checks, quota reports and sync diagnostics.
 ---
 
-# agy-family Operations Guide
+# agy-family operations
 
-## Prerequisites & Security Rules
+Use Node.js 22.13 or later. Keep invitations, bearer tokens, admin keys and private account logs out of chat and logs. Use only `agy login --status` for account identity and `agy usage` for live quota. Do not read AGY credential files or set up an additional login.
 
-- **Runtime**: Node.js `>= 22.13.0` (`node -v`). If `agy-family` is missing, install globally: `npm i -g agy-family`.
-- **Never expose secrets**: Never print or log `AGY_FAMILY_ADMIN_KEY`, `host.json` / `hosts.json` `adminKey`, `client.json` bearer tokens, `agyfam://join?...` invite URIs from other users, or local Google OAuth / keychain tokens.
-- **Privacy invariant**: `agy-family` reads only numeric SQLite usage metadata (hour bucket, model, token counts, reference USD) and quota percentages — never prompts, replies, file paths, or code.
+## Install from this repository
 
-## Quick Start by Role
+```sh
+git clone https://github.com/misuqian/agy-family.git
+cd agy-family
+npm install -g .
+```
 
-### 1. Family Manager: Deploy & Invite (Cloudflare Free Tier, No `git clone`)
+In an existing checkout, install from the repository root. To update a clean checkout use `git pull --ff-only` then `npm install -g .`. Check the installed hooks with `agy-family hook status`.
 
-1. Ensure Node.js `>= 22.13.0` (`node -v`) and Cloudflare Wrangler login (`npx -y wrangler@4 whoami`; if unauthenticated, ask the user to sign in via `npx -y wrangler@4 login`).
-2. Install CLI and run deploy:
-   - **When running as an AI agent (non-interactive shell)**: ask the user for their display name and family manager Gmail (or check detected accounts first), then pass `--yes --self --member "<OwnerName>" --email "<owner@gmail.com>"` so deployment never blocks on an interactive `↑/↓` prompt:
-     ```sh
-     npm i -g agy-family
-     agy-family deploy --yes --self --member "<OwnerName>" --email "<owner@gmail.com>"
-     ```
-   - **When the user runs it directly in their terminal**: `agy-family deploy` launches an interactive `↑/↓` wizard listing local Antigravity emails and completes Cloudflare Workers + D1 provisioning, manager setup, live master quota binding, and passwordless browser launch automatically.
-3. Generate a member invite (prints both an AI-chat paste prompt for non-technical members and a terminal one-liner; optional `--quota <pct>`):
-   ```sh
-   agy-family invite "<MemberName>" --email "<member@gmail.com>" --quota 20
-   ```
-3. Re-open the board passwordlessly or re-bind master account anytime (`↑/↓` picker supported):
-   ```sh
-   agy-family open
-   agy-family master bind
-   ```
+## Family manager
 
-For browser 1-click Cloudflare deploy, Docker, VPS `serve`, or multi-group hosting, see [REFERENCE.md](REFERENCE.md).
+- Run `agy-family host show` to check an existing target. `agy-family deploy` uses the local Worker bundle and deploys to the signed-in Cloudflare account. Keep the existing Worker and D1 binding when updating.
+- For an initial deployment the interactive wizard offers to join as manager. To deploy only the dashboard, use `agy-family deploy --no-self`.
+- Run `agy-family invite "Alice" --email "alice@example.com" --quota 20`. Share the invitation privately with that member.
+- Choose **Manage family → Quotas & rules** to set the UTC+8 start time, quotas and optional auto-lock. The dashboard's watch interval does not change the Stop hook policy.
 
-### 2. Family Member: Join & Sync (Covers Both Antigravity IDE & `agy` CLI)
+## Members
 
-1. Install and join with the invite URI provided by the family manager:
-   ```sh
-   npm i -g agy-family
-   agy-family join "agyfam://join?d=..."
-   ```
-   (macOS/Linux one-liner without pre-installing: `curl -fsSL https://raw.githubusercontent.com/xy-tuoren/agy-family/main/scripts/install.sh | bash -s -- "agyfam://join?d=..."`)
-2. Verify status or open the web board passwordlessly:
-   ```sh
-   agy-family status --period 7d
-   agy-family open
-   ```
-3. Inside Antigravity App (2.0), IDE, or `agy` CLI chat, `/family` is auto-registered as a built-in zero-token slash command (`~/.gemini/config/skills/family/SKILL.md` + `PreInvocation` hook in `~/.gemini/config/hooks.json`; run `agy-family hook on` anytime to enable/refresh):
-   `/family`, `/family 7d`, `/family cycle`, `/family 30d`, `/family ls`, `/family open`, `/family sync`, `/family audit`, `/family join`, `/family leave`, `/family help`.
-   Natural-language follow-ups (e.g. `/family invite Alice` or `/family why did usage spike?`) automatically pass through to the AI agent with this skill loaded.
+- Sign in to AGY with the invited email, then run `agy-family join "agyfam://join?d=..."`. Join verifies the account and installs Stop and PreInvocation. Retry with `agy-family hook install` if needed.
+- After switching AGY accounts, run `agy-family account check` before the next turn. Run `agy-family sync` to update the dashboard immediately. Other accounts and failed checks pause family usage.
+- Use `agy-family status --period 7d` or `agy-family open`. Use `agy-family doctor --offline --json` for local diagnostics. Run `agy-family sync --refresh-quota` for one live quota refresh.
+- To stop participating, run `agy-family leave`. Leaving the last group automatically removes this client's hooks.
 
-## Common Operations
-
-- **Upgrade client (member)**: `agy-family update`
-- **Upgrade client + cloud board (manager)**: `agy-family update --server`
-- **Inspect exact uploaded JSON (privacy audit)**: `agy-family audit` (or `agy-family sync --dry-run`)
-- **Force full resync & quota refresh**: `agy-family sync --full --refresh-quota`
-- **List hosted & joined groups / inspect host**: `agy-family ls` · `agy-family host show` (`adminKey` redacted by default; never pass `--reveal-key` in AI chat logs)
-- **Remove local integration & credentials**: `agy-family uninstall` (preserves saved host admin keys unless `--purge-hosts` is explicitly passed)
-
-## Quick Troubleshooting
-
-| Symptom | Likely Cause | Action |
-| :--- | :--- | :--- |
-| `Invalid or revoked member token` | Manager rotated invite token | Ask manager for fresh invite and re-run `agy-family join "..."` |
-| Admin browser session asks to re-unlock | `AGY_FAMILY_ADMIN_KEY` rotated or board upgraded to `>= v0.6.40` (key-bound `HttpOnly` sessions) | Run `agy-family open` to issue a fresh bound admin session cookie |
-| `非家庭组号 · 免计` (`mismatch`) | Active Google account differs from bound family email | Expected isolation — usage on personal/work account is excluded (and personal email hash is never sent); switch back to family email to resume |
-| Outdated client badge (`旧版`) or HTTP `426` (`CLIENT_VERSION_TOO_OLD`) | Older CLI or below admin minimum version gate | Run `agy-family update` |
-| Historical usage rose after a Desktop, IDE or CLI fork | Older scans counted copied turns repeatedly | Upgrade the board first, then the member client. Keep all original databases and run `agy-family sync --full --no-probe` on that device. See [fork recovery](REFERENCE.md#native-fork-recovery). |
-| `session.wipe` or `掉额重合` in Audit | Individual active conversation deleted/shrank or repeated overlap with unattributed quota drops | Inspect Admin Console → Integrity Audit (`实时对账与责任人排查`) and verify member sync / active account |
-| Stale 5h/weekly quota | A device is offline, the account differs or quota access failed | Inspect `agy-family master status`. If the user requests a fresh reading, run `agy-family sync --refresh-quota` once |
-| Keep checking family quota while using a personal account | The regular IDE or CLI login changes | The user can run `agy-family login` once with the bound email. Check `agy-family login --status` and use `agy-family logout` to remove the local quota sign-in. Keep `quota-profiles/` private |
-
-For detailed CLI flags, Docker/VPS setups, multi-group host commands, quota math, and deep diagnostics, see [REFERENCE.md](REFERENCE.md).
+See [REFERENCE.md](REFERENCE.md) for deployment options, reporting rules and recovery steps.

@@ -1,15 +1,14 @@
 // Dashboard HTML body shell: topbar, KPI strip, workspace panes, modals, and toast container.
 
-import { SERVER_VERSION } from '../http-utils.mjs';
+import { REPOSITORY_URL } from '../../../core/src/invite.mjs';
 
-export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER_VERSION }) {
+export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   return `<body>
 <div class="top-progress" id="topProgress" aria-hidden="true"><div class="top-progress-bar"></div></div>
 <header class="topbar">
   <div class="brand-cluster">
     <div class="brand-mark" aria-hidden="true">${faviconSvg}</div>
     <h1 class="brand-title" id="boardTitle">${safeTitle}</h1>
-    <button type="button" class="version-pill mono" id="boardVersionBadge" title="当前版本 v${serverVersion} · 点击查看更新方式">v${serverVersion}</button>
     <span class="sync-pill">
       <span class="sync-dot" id="syncDot"></span>
       <span id="updatedLine">--:--</span>
@@ -88,7 +87,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
     </button>
     <button class="btn btn-ghost" id="langBtn">EN</button>
     <button class="btn btn-ghost" id="themeBtn" aria-label="Toggle theme"></button>
-    <a class="btn btn-ghost" id="githubNavBtn" href="https://github.com/xy-tuoren/agy-family" target="_blank" rel="noopener noreferrer" title="GitHub · xy-tuoren/agy-family" aria-label="GitHub repository">
+    <a class="btn btn-ghost" id="githubNavBtn" href="${REPOSITORY_URL}" target="_blank" rel="noopener noreferrer" title="GitHub · misuqian/agy-family" aria-label="GitHub repository">
       <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
         <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
       </svg>
@@ -217,9 +216,9 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
   <footer class="foot">
     <span data-i18n="privacyNote">隐私承诺：客户端仅只读扫描本地 SQLite 数值元数据，绝不上传 Prompt、代码、文件路径或 Google 凭据。</span>
     <span class="foot-right mono">
-      <a class="foot-link" id="footerGithubLink" href="https://github.com/xy-tuoren/agy-family" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="foot-link" id="footerGithubLink" href="${REPOSITORY_URL}" target="_blank" rel="noopener noreferrer">GitHub</a>
       <span aria-hidden="true">·</span>
-      <span id="footerVersion">agy-family v${serverVersion} · MIT</span>
+      <span>agy-family · MIT</span>
     </span>
   </footer>
 </main>
@@ -228,21 +227,10 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
 <div class="overlay" id="guideOverlay" role="dialog" aria-modal="true" aria-labelledby="guideModalTitle">
   <div class="modal-card">
     <div class="modal-head">
-      <h2 id="guideModalTitle" data-i18n="guideTitle">30 秒加入家庭组（零隐私泄露）</h2>
+      <h2 id="guideModalTitle" data-i18n="guideTitle">加入家庭组</h2>
       <button class="btn btn-ghost btn-icon" id="closeGuide" title="Close" aria-label="Close">✕</button>
     </div>
     <div id="guideBody"></div>
-  </div>
-</div>
-
-<!-- Board & CLI Upgrade Modal -->
-<div class="overlay" id="upgradeOverlay" role="dialog" aria-modal="true" aria-labelledby="upgradeModalTitle">
-  <div class="modal-card upg-modal-card">
-    <div class="modal-head">
-      <h2 id="upgradeModalTitle">版本与更新</h2>
-      <button class="btn btn-ghost btn-icon" id="closeUpgrade" title="Close" aria-label="Close">✕</button>
-    </div>
-    <div id="upgradeBody"></div>
   </div>
 </div>
 
@@ -266,7 +254,6 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
       </div>
       <div>
         <button class="btn btn-sm" id="adminLockBtn" style="width:100%;display:none" data-i18n="lock">锁定退出</button>
-        <button type="button" class="sidebar-ver mono" id="adminSidebarVersion" title="点击查看版本与更新">v${serverVersion}</button>
       </div>
     </aside>
 
@@ -333,8 +320,8 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
             </div>
           </div>
           <div class="field">
-            <label data-i18n="emailLbl">家庭组 Google 邮箱（必填 · 切换到其他账号自动免计）</label>
-            <input id="newMemberEmail" class="mono" type="email" autocomplete="off" required placeholder="如：alice@gmail.com（服务端只保存归属哈希）" />
+            <label data-i18n="emailLbl">AGY 登录邮箱（必填，服务端保存绑定邮箱和哈希）</label>
+            <input id="newMemberEmail" class="mono" type="email" autocomplete="off" required placeholder="alice@gmail.com" />
           </div>
           <label class="quota-unlock-check">
             <input type="checkbox" id="newMemberUsageSinceNow" />
@@ -393,6 +380,19 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
 
         <!-- Tab 3: Rules & Notifications -->
         <div class="tab-pane" id="pane-rules">
+          <section class="settings-section">
+            <div class="settings-section-head">
+              <label for="setFamilyStartAt" data-i18n="familyStartAtLbl">家庭组统计起始时间</label>
+            </div>
+            <div class="settings-group">
+              <div class="field family-start-field">
+                <input id="setFamilyStartAt" class="mono" type="datetime-local" step="1" aria-describedby="familyStartAtHint" />
+                <span class="mono">UTC+8</span>
+              </div>
+              <div class="settings-inline-hint" id="familyStartAtHint" data-i18n="familyStartAtHint">按北京时间填写。保存后，成员下次同步时会从此时间重新统计。留空取消家庭组起算限制。</div>
+            </div>
+          </section>
+
           <details class="rules-note-bar" id="rulesNoteDetails">
             <summary>
               <span class="rules-note-summary-main">
@@ -418,24 +418,19 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
                   <input id="setBoardTitle" />
                 </div>
                 <div class="field" style="margin:0">
-                  <label for="setFamilyStartAt" data-i18n="familyStartAtLbl">家庭组统计起始时间</label>
-                  <input id="setFamilyStartAt" class="mono" type="datetime-local" />
-                  <div class="settings-inline-hint" data-i18n="familyStartAtHint">统一按 UTC+8（北京时间）输入，历史用量会按此时间重新计算。</div>
-                </div>
-                <div class="field" style="margin:0">
-                  <label for="setSyncInterval" data-i18n="syncIntervalLbl">组员同步间隔</label>
+                  <label for="setSyncInterval" data-i18n="syncIntervalLbl">监控与静默同步间隔</label>
                   <div class="input-unit-wrap">
                     <input id="setSyncInterval" class="mono" type="number" min="15" max="3600" step="1" />
                     <span class="input-unit" data-i18n="secUnit">秒</span>
                   </div>
                 </div>
               </div>
-              <div class="settings-inline-hint" id="syncIntervalHint" data-i18n="syncIntervalHint">Stop Hook 触发本地统计与上报，手动 sync --watch 也使用该间隔。失败重试同样受节流，未同步前默认 180 秒。</div>
+              <div class="settings-inline-hint" id="syncIntervalHint" data-i18n="syncIntervalHint">此设置影响 sync --watch、普通静默同步和在线状态判定，不改变 Stop Hook 的上报间隔。每次 Stop 都在本地统计，首次触发、距上批满 5 分钟或新增参考费用达到家庭日预算的 1% 时，检查 AGY 账号并批量上报。</div>
             </div>
           </section>
 
           <section class="settings-section">
-            <div class="settings-section-head" data-i18n="overQuotaActionLbl">超额客户端管控策略（IDE / App / CLI 生效）</div>
+            <div class="settings-section-head" data-i18n="overQuotaActionLbl">超额处理（需启用 AGY Hook）</div>
             <div class="settings-group">
               <input type="hidden" id="setOverQuotaAction" value="notify" />
               <div class="policy-grid" id="overQuotaActionGrid" role="radiogroup" aria-label="超额客户端管控策略">
@@ -474,7 +469,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
                   </span>
                 </label>
               </div>
-              <div class="settings-inline-hint" data-i18n="overQuotaActionHint">仅作用于家庭组绑定账号（切个人号自动放行、主号/管理员默认豁免）；双池订阅模式下单池超额（如 Claude）仅暂停该池模型，切回仍有额度的池子（如 Gemini）可继续使用；绕过本地拦截继续消耗将触发 lock.bypassed 高危告警。</div>
+              <div class="settings-inline-hint" data-i18n="overQuotaActionHint">默认仅提醒。开启自动锁后，只有最近核验的 AGY 账号匹配绑定邮箱才会拦截，管理员默认豁免。单池超额时可手选另一池，自动选模或未知模型会暂停。已上报用量较大时，暂估超额也可能锁定，补传后若未超额，客户端下次同步解锁。锁定后仍有明显新增用量可能触发 lock.bypassed 高危告警。</div>
             </div>
           </section>
 
@@ -593,7 +588,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
                 </div>
               </div>
               <div class="field" style="margin-bottom:0">
-                <label data-i18n="minClientVerLbl">最低客户端版本门禁（可选择版本、输入筛选，或跟随最新）</label>
+                <label data-i18n="minClientVerLbl">最低客户端版本（可选，留空不限制）</label>
                 <div class="ver-combo" id="minClientVerCombo">
                   <input id="setMinClientVer" class="mono ver-combo-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="minClientVerMenu" autocomplete="off" spellcheck="false" placeholder="选择版本 / 输入筛选 / latest（留空不限制）" />
                   <div class="ver-combo-actions">
@@ -610,7 +605,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
               <div class="field" style="margin-top:10px;margin-bottom:0">
                 <label id="deployHookUrlLbl">一键云端部署 Hook URL（选填 · 仅 HTTPS）</label>
                 <input id="setDeployHookUrl" class="mono" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.cloudflare.com/client/v4/.../deploy_hooks/..." />
-                <div class="setting-row-desc" id="deployHookHint" style="margin-top:4px">支持 Cloudflare Workers Builds Deploy Hook、Docker Watchtower / Coolify / Portainer 等 Webhook；配置后点击左上角版本号即可一键触发更新部署。</div>
+                <div class="setting-row-desc" id="deployHookHint" style="margin-top:4px">保存后需手动确认才会发出部署请求。更换地址会清除原部署 Token。</div>
               </div>
               <div class="field" style="margin-top:8px;margin-bottom:0">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
@@ -618,6 +613,9 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
                   <button type="button" class="quota-fill-btn" id="clearDeployHookTokenBtn" style="display:none">清除已存 Token</button>
                 </div>
                 <input id="setDeployHookToken" class="mono" type="password" autocomplete="new-password" placeholder="留空不传或保持已存 Token" />
+              </div>
+              <div style="margin-top:10px">
+                <button type="button" class="btn btn-sm" id="triggerDeployHookBtn" data-i18n="triggerDeploy" disabled>触发部署</button>
               </div>
             </div>
           </details>
@@ -630,9 +628,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg, serverVersion = SERVER
 
         <!-- Tab 4: Notification Settings -->
         <div class="tab-pane" id="pane-notify">
-          <div style="font-size:12px;color:var(--body);background:var(--canvas-soft);border:1px solid var(--hairline);border-radius:var(--r-md);padding:9px 12px;margin-bottom:12px;line-height:1.5" id="notifyIntro" data-i18n="notifyIntro">
-            配置飞书、钉钉、企业微信、Telegram、Discord 或自定义 HTTPS Webhook，在成员配额预警/超额、主号周额度偏低、成员离线或触发防篡改告警时自动推送群通知。
-          </div>
+          <div style="font-size:12px;color:var(--body);background:var(--canvas-soft);border:1px solid var(--hairline);border-radius:var(--r-md);padding:9px 12px;margin-bottom:12px;line-height:1.5" id="notifyIntro" data-i18n="notifyIntro">保存 Webhook 后，系统会向指定地址发送额度、离线及审计告警。通知可能包含成员名、部分设备标识和用量。请只填写可信地址。</div>
           <div class="sec-h" style="margin-top:0" data-i18n="notifySubhead">群通知（Webhook）</div>
           <div class="row-2">
             <div class="field">

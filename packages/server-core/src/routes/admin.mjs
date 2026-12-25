@@ -58,7 +58,7 @@ import {
   sanitizeLockReason,
   syncServerPricingCache,
 } from '../stats.mjs';
-import { deviceCoverageSql, invalidateWeeklyBaselines, recordCoveredWatermarks, recordPoolChanges } from '../usage-coverage.mjs';
+import { familyUsageParams, familyUsageSql, deviceCoverageSql, invalidateWeeklyBaselines, recordCoveredWatermarks, recordPoolChanges } from '../usage-coverage.mjs';
 import { dispatchWebhook, sendDedupedAlert, validateWebhookUrl } from '../webhooks.mjs';
 
 function roundQuota1(n) {
@@ -332,7 +332,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         devices: devicesByMember.get(m.id) || [],
       };
     });
-    const historyBucketsStartMs = now - 15 * 86_400_000;
+    const historyBucketsStartMs = Math.max(Number(settings.familyStartAt) || 0, now - 15 * 86_400_000);
     const overviewBucketsStartMs = Number(overviewRaw.bucketsRange?.startMs) || now;
     const overviewBatchStmts = [
       { sql: 'SELECT id, balance, note, recorded_at FROM credit_snapshots ORDER BY recorded_at DESC LIMIT 20', optional: true },
@@ -353,8 +353,8 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const needOlderHistoryBuckets = historyBucketsStartMs < overviewBucketsStartMs;
     if (needOlderHistoryBuckets) {
       overviewBatchStmts.push({
-        sql: 'SELECT member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms < ?',
-        params: [historyBucketsStartMs, overviewBucketsStartMs],
+        sql: `SELECT member_id, device_id, bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, updated_at FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms < ?`,
+        params: [...familyUsageParams(settings), historyBucketsStartMs, overviewBucketsStartMs],
         optional: true,
       });
     }
@@ -571,6 +571,9 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     );
     if (!member) return adminJsonRes({ error: 'Member not found.' }, 404);
 
+    if (!member.expected_email_hash) {
+      return adminJsonRes({ error: '请先绑定 AGY 登录邮箱，再重置邀请码。' }, 400);
+    }
     const token = randomToken('agf');
     const tokenHash = await sha256Hex(token);
     await runBatchedWrites(db, [
@@ -890,16 +893,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       let nextEmailAddress = existing.email_address || null;
       let nextAccountStatus = existing.last_account_status || (nextExpectedHash ? 'unknown' : 'unbound');
       if (emailParsed.action === 'clear') {
-        nextExpectedHash = null;
-        nextEmailHint = null;
-        nextEmailAddress = null;
-        nextAccountStatus = 'unbound';
-      } else if (emailParsed.action === 'set') {
+        return adminJsonRes({ error: '成员必须保留绑定邮箱。如需更换，请填写新的 AGY 登录邮箱。' }, 400);
+      }
+      if (emailParsed.action === 'set') {
         nextExpectedHash = emailParsed.hash;
         nextEmailHint = emailParsed.hint;
         nextEmailAddress = emailParsed.email;
-        const lastHash = existing.last_email_hash ? String(existing.last_email_hash).trim().toLowerCase() : '';
-        nextAccountStatus = lastHash ? (lastHash === nextExpectedHash ? 'verified' : 'mismatch') : 'unknown';
+        if (nextExpectedHash !== existing.expected_email_hash) nextAccountStatus = 'unknown';
       }
 
       const settingsForPatch = body.usageSince !== undefined ? await loadSettings(db, envDefaults) : null;
@@ -1063,6 +1063,11 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
       if (tok) body.deployHookToken = tok;
       else if (body.deployHookUrl !== '') delete body.deployHookToken;
     }
+    // Never forward the saved deployment secret to a replacement URL.
+    if (body?.deployHookUrl && body.deployHookToken === undefined) {
+      const current = await loadSettings(db, envDefaults, { includePricing: false });
+      if (body.deployHookUrl !== current.deployHookUrl) body.deployHookToken = '';
+    }
     if (body && body.poolTotalCredits !== undefined) {
       const n = Number(body.poolTotalCredits);
       body.poolTotalCredits = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
@@ -1127,9 +1132,12 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     }
     const wantsCustomPricing = body && body.customPricing !== undefined;
     const wantsQuotaMultipliers = body && body.quotaMultipliers !== undefined;
-    let pricingWeightsChanged = false;
-    if (wantsCustomPricing || wantsQuotaMultipliers) {
+    let usageBasisChanged = false;
+    if (wantsCustomPricing || wantsQuotaMultipliers || body?.familyStartAt !== undefined) {
       const prevSettings = await loadSettings(db, envDefaults);
+      if (body.familyStartAt !== undefined && prevSettings.familyStartAt !== body.familyStartAt) {
+        usageBasisChanged = true;
+      }
       const stableJson = (obj) => {
         if (!obj || typeof obj !== 'object') return 'null';
         const sortedKeys = Object.keys(obj).sort();
@@ -1142,13 +1150,13 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         wantsCustomPricing &&
         stableJson(prevSettings.customPricing) !== stableJson(body.customPricing)
       ) {
-        pricingWeightsChanged = true;
+        usageBasisChanged = true;
       }
       if (
         wantsQuotaMultipliers &&
         stableJson(prevSettings.quotaMultipliers) !== stableJson(body.quotaMultipliers)
       ) {
-        pricingWeightsChanged = true;
+        usageBasisChanged = true;
       }
     }
     const stmts = [];
@@ -1160,11 +1168,11 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         params: [k, JSON.stringify(v), now],
       });
     }
-    if (pricingWeightsChanged) {
+    if (usageBasisChanged) {
       await invalidateWeeklyBaselines(db, stmts, now);
     }
     await runBatchedWrites(db, stmts);
-    if (pricingWeightsChanged) {
+    if (usageBasisChanged) {
       try {
         await db.run(
           `UPDATE quota_pool_changes
@@ -1398,7 +1406,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     const rawUrl = String(settings.deployHookUrl || '').trim();
     if (!rawUrl) {
       return adminJsonRes(
-        { error: '尚未配置部署触发 Hook URL，请先在「配额与规则 → 高级设置」中填写，或直接在终端运行 agy-family update --server。' },
+        { error: '尚未配置部署触发 Hook URL，请先在「配额与规则 → 高级设置」中填写。' },
         400,
       );
     }
@@ -1419,7 +1427,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
     }
     const token = String(settings.deployHookToken || '').trim();
     const headers = {
-      'User-Agent': `agy-family/${serverVersion}`,
+      'User-Agent': 'agy-family',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
     const init = { method: 'POST', headers, redirect: 'manual' };

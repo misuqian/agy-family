@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hashEmailSha256 } from '../packages/core/src/account.mjs';
 import { readFileSync } from 'node:fs';
 import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 import { createApp } from '../packages/server-core/src/index.mjs';
@@ -135,10 +136,11 @@ async function weeklyFamily(t, nowFn) {
   await request('admin/settings', 'PATCH', { minClientVersion: '0.7.12', overQuotaAction: 'auto-lock' });
   const people = [];
   for (const name of ['Alice', 'Bob', 'Carol']) {
-    people.push(await request('admin/members', 'POST', { name, role: name === 'Bob' ? 'manager' : 'member', quotaPct: people.length ? 46 : 8 }, null, 201));
+    people.push(await request('admin/members', 'POST', { name, email: name + '@example.org', role: name === 'Bob' ? 'manager' : 'member', quotaPct: people.length ? 46 : 8 }, null, 201));
   }
   const [a, b, c] = people;
   const sync = (person, usd, q, blocked = false) => request('sync', 'POST', {
+    account: { emailHash: hashEmailSha256(person.member.emailAddress) },
     deviceId: 'fixture-device', client: { version: blocked ? '0.7.10' : '0.7.16' },
     syncedAt: nowFn(), usageThroughAt: nowFn(), lookbackDays: 14,
     odometer: { dbFiles: 1, allTimeSteps: 100, allTimeTokens: 200_000_000 },
@@ -628,6 +630,7 @@ test('#35 refinement: pricingCache rate change and #34 fork re-baseline invalida
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + a.token },
     body: JSON.stringify({
+      account: { emailHash: hashEmailSha256(a.member.emailAddress) },
       deviceId: 'fixture-device',
       client: { version: '0.7.16' },
       syncedAt: now,

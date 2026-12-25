@@ -40,32 +40,6 @@ export function maskEmailHint(rawEmail) {
   return `${local.slice(0, 2)}***@${domain}`;
 }
 
-export function accountHashAtTimestamp(timestamp, accountState) {
-  const t = Number(timestamp);
-  if (!Number.isFinite(t)) return null;
-  const windows = Array.isArray(accountState?.windows) ? accountState.windows : [];
-  for (let i = windows.length - 1; i >= 0; i--) {
-    const window = windows[i];
-    const from = Number(window?.from);
-    const to = Number(window?.to) || 0;
-    if (Number.isFinite(from) && t >= from && (!to || t < to)) return normalizeSha256Hex(window?.emailHash) || null;
-  }
-  return null;
-}
-
-// Kept as a narrow explicit input adapter for callers that already have a
-// status result. It does not inspect local files or process credentials.
-export function detectLocalActiveAccountHash() {
-  return { emailHash: null, source: 'account-window-only', bySource: {}, strictBySource: {} };
-}
-
-// Hosted stores are never authenticated through local credential material.
-// The scanner may still read their numeric SQLite buckets when the caller has
-// explicitly opted in, and account attribution remains based on account windows.
-export function inspectHostedRootAuth() {
-  return { kind: 'unverified', authType: '', emailHash: null };
-}
-
 function makeRawSnap(b) {
   return {
     in: Math.max(0, Math.round(Number(b.inputTokens) || 0)),

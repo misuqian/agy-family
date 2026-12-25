@@ -191,7 +191,7 @@ test('createMemberInvite hits /api/admin/members and generates ready-to-paste jo
     });
     assert.equal(res.member.name, 'Bob');
     assert.equal(res.member.emailHint, 'bo***@gmail.com');
-    assert.ok(res.joinCommand.startsWith('npm i -g agy-family && agy-family join "agyfam://join?d='));
+    assert.ok(res.joinCommand.startsWith('git clone https://github.com/misuqian/agy-family.git && cd agy-family && npm install -g . && agy-family join "agyfam://join?d='));
     assert.ok(res.joinCommand.endsWith('"'));
     assert.ok(!res.joinCommand.includes('--daemon'));
     const decoded = decodeInviteInput(res.inviteUri);
@@ -305,7 +305,7 @@ test('Compose requires a nonempty admin key and the example environment supplies
   assert.match(envExample, /^AGY_FAMILY_ADMIN_KEY=$/m);
 });
 
-test('interactive CLI prompt discovers deduplicated local accounts and supports ↑/↓ arrow-key selection & fallback', async () => {
+test('interactive CLI prompt uses only the AGY status email and supports arrow-key selection & fallback', async () => {
   const { PassThrough } = await import('node:stream');
   const {
     discoverLocalAccountCandidates,
@@ -326,35 +326,10 @@ test('interactive CLI prompt discovers deduplicated local accounts and supports 
     writeFileSync(join(desktopDir, 'app_storage.json'), JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'active.desk@gmail.com' }));
     writeFileSync(join(cfgDir, 'master.json'), JSON.stringify({ emailAddress: 'family.master@gmail.com' }));
 
-    const list = await discoverLocalAccountCandidates({ home: fakeHome, platform: 'darwin', env: {} });
-    assert.equal(list.length, 3);
-    assert.deepEqual(
-      list.map((c) => c.email),
-      ['active.desk@gmail.com', 'active.cli@gmail.com', 'family.master@gmail.com'],
-    );
-    assert.match(list[0].sourceLabel, /Desktop/);
-    assert.match(list[1].sourceLabel, /CLI/);
-    assert.match(list[2].sourceLabel, /已绑定主号/);
-
-    // Also discovers Antigravity 2.x standalone IDE account independently alongside Desktop App (#19)
-    const { DatabaseSync } = await import('node:sqlite');
-    const ideGlobalDir = join(fakeHome, 'Library', 'Application Support', 'Antigravity IDE', 'User', 'globalStorage');
-    mkdirSync(ideGlobalDir, { recursive: true });
-    const ideDb = new DatabaseSync(join(ideGlobalDir, 'state.vscdb'));
-    ideDb.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
-    ideDb
-      .prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)')
-      .run(
-        'google.google-antigravity',
-        Buffer.from(JSON.stringify({ 'antigravity-storage': { 'agy.onboarding.lastLoginUsername': 'active.ide@gmail.com' } }), 'utf8'),
-      );
-    ideDb.close();
-    const listWithIde = await discoverLocalAccountCandidates({ home: fakeHome, platform: 'darwin', env: {} });
-    assert.deepEqual(
-      listWithIde.map((c) => c.email),
-      ['active.desk@gmail.com', 'active.ide@gmail.com', 'active.cli@gmail.com', 'family.master@gmail.com'],
-    );
-    assert.match(listWithIde[1].sourceLabel, /IDE 当前登录/);
+    const context = { home: fakeHome, platform: 'darwin', env: {} };
+    assert.deepEqual(await discoverLocalAccountCandidates(context), []);
+    const list = await discoverLocalAccountCandidates({ ...context, officialEmail: 'Current.AGY@example.com' });
+    assert.deepEqual(list.map(c => c.email), ['current.agy@example.com']);
 
     // 1. Raw-TTY ↑/↓ arrow key test: move down twice then Enter -> selects item[2]
     const rawIn = new PassThrough();
@@ -407,8 +382,8 @@ test('interactive CLI prompt discovers deduplicated local accounts and supports 
       stdin: skipIn,
       stdout: skipOut,
     });
-    // 3 candidates + 1 manual + 1 skip = option 5
-    skipIn.end('5\n');
+    // 1 verified candidate + manual entry + skip.
+    skipIn.end('3\n');
     const skipRes = await pSkip;
     assert.deepEqual(skipRes, { mode: 'skip' });
   } finally {

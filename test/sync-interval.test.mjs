@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createApp } from '../packages/server-core/src/index.mjs';
 import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 import {
+  hashEmailSha256,
   claimAutoSyncSlot,
   clampSyncIntervalSeconds,
   DEFAULT_SYNC_INTERVAL_SECONDS,
@@ -76,6 +77,10 @@ test('admin can set one sync interval and members receive it on POST /api/sync',
 
   const before = await (await req('/api/admin/overview', { headers: adminHeaders })).json();
   assert.equal(before.settings.syncIntervalSeconds, 180);
+  const html = await (await req('/')).text();
+  assert.match(html, /监控与静默同步间隔/);
+  assert.match(html, /不改变 Stop Hook 的上报间隔/);
+  assert.match(html, /距上批满 5 分钟.*家庭日预算的 1%/);
 
   const low = await (
     await req('/api/admin/settings', {
@@ -116,7 +121,7 @@ test('admin can set one sync interval and members receive it on POST /api/sync',
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Ada' },
+      body: { name: 'Ada', email: 'ada@example.org' },
     })
   ).json();
   const synced = await (
@@ -125,6 +130,7 @@ test('admin can set one sync interval and members receive it on POST /api/sync',
       headers: { Authorization: `Bearer ${created.token}` },
       body: {
         deviceId: 'dev_ada',
+        account: { emailHash: hashEmailSha256('ada@example.org'), status: 'verified' },
         client: { kind: 'cli', version: '0.6.12' },
         buckets: [],
       },

@@ -15,26 +15,16 @@ async function adminReq(path, opts = {}) {
   return json;
 }
 
-function fmtFamilyStartAtInput(ms) {
-  const n = Number(ms) || 0;
-  if (!n) return '';
-  const d = new Date(n + 8 * 60 * 60 * 1000);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (v) => String(v).padStart(2, '0');
-  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + 'T' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
-}
-
-function parseFamilyStartAtInput(raw) {
-  const v = String(raw || '').trim();
-  if (!v) return null;
-  const m = v.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
-  if (!m) return null;
-  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) - 8 * 60 * 60 * 1000;
+function setFamilyStartAtInput(ms) {
+  const input = document.getElementById('setFamilyStartAt');
+  const date = new Date(Number(ms) + 8 * 60 * 60 * 1000);
+  input.value = Number(ms) > 0 && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 19) : '';
+  input.dataset.savedValue = input.value;
 }
 
 function showInvite(uri, name) {
   latestInviteUri = uri;
-  const cliOneLiner = 'npm i -g agy-family && agy-family join "' + uri + '"';
+  const cliOneLiner = INSTALL_COMMAND + ' && agy-family join "' + uri + '"';
   const box = document.getElementById('newInviteOut');
   box.style.display = 'block';
   box.innerHTML =
@@ -121,8 +111,7 @@ async function loadAdmin() {
   updateAdminHeaderTitle();
 
   document.getElementById('setBoardTitle').value = data.settings.boardTitle || '';
-  const familyStartInput = document.getElementById('setFamilyStartAt');
-  if (familyStartInput) familyStartInput.value = fmtFamilyStartAtInput(data.settings.familyStartAt);
+  setFamilyStartAtInput(data.settings.familyStartAt);
   const oqaSel = document.getElementById('setOverQuotaAction');
   if (oqaSel) oqaSel.value = ['auto-lock', 'manual-lock', 'notify'].includes(data.settings.overQuotaAction) ? data.settings.overQuotaAction : 'notify';
   const fullSyncChk = document.getElementById('setAutoLockRequireFullSync');
@@ -169,14 +158,8 @@ async function loadAdmin() {
   }
   const dhClrBtn = document.getElementById('clearDeployHookTokenBtn');
   if (dhClrBtn) dhClrBtn.style.display = data.settings.deployHookTokenConfigured ? 'inline-flex' : 'none';
-  if (releaseCheckInfo) {
-    releaseCheckInfo.deployHookConfigured = Boolean(data.settings.deployHookConfigured);
-    try {
-      releaseCheckInfo.deployHookHost = data.settings.deployHookUrl ? new URL(data.settings.deployHookUrl).hostname : '';
-    } catch {
-      releaseCheckInfo.deployHookHost = '';
-    }
-  }
+  savedDeployHookUrl = data.settings.deployHookUrl || '';
+  syncDeployButton();
   document.getElementById('setWebhookType').value = data.settings.webhookType || 'auto';
   document.getElementById('setWebhookUrl').value = data.settings.webhookUrl || '';
   const pc = data.settings.pricingCache;
@@ -304,7 +287,7 @@ async function loadAdmin() {
       const emailInfo = adminEmail ? ' · ' + adminEmail : '';
       const cliVer = m.last_client_version ? String(m.last_client_version) : '';
       const verTag = cliVer
-        ? ' ' + renderClientVersionTag(m.last_client_kind, cliVer, adminServerVersion)
+        ? ' ' + renderClientVersionTag(m.last_client_kind, cliVer)
         : '';
       const acctAdminTag = m.account_status === 'verified'
         ? ' <span class="ntag ntag-good">' + esc(t('acctVerified')) + '</span>'
@@ -315,8 +298,8 @@ async function loadAdmin() {
             : '';
       const editEmailPh = adminEmail
         ? (lang === 'zh'
-            ? '已绑 ' + adminEmail + '（填新邮箱更换，填 - 解绑，留空不变）'
-            : 'Bound ' + adminEmail + ' (new email to replace, "-" to unbind)')
+            ? '已绑 ' + adminEmail + '（填新邮箱更换，留空不变）'
+            : 'Bound ' + adminEmail + ' (enter a new email to replace)')
         : (lang === 'zh' ? '如：alice@gmail.com（默认看板展示，可设遮挡）' : 'e.g. alice@gmail.com');
       const devs = Array.isArray(m.devices) ? m.devices : [];
       const distinctIps = new Set(devs.map((dv) => dv.lastIp).filter((ip) => ip && ip !== 'local'));
@@ -594,31 +577,8 @@ async function loadAdmin() {
       '<div class="log-row"><div><div style="font-weight:500">' + esc(a.summary) + '</div><div style="font-size:11px;color:var(--muted);margin-top:2px" class="mono">' + esc(a.kind) + ' · ' + esc(new Date(a.sent_at).toLocaleString()) + '</div></div></div>'
     ).join('');
   }
-  if (pendingAdminFocus) {
-    const focusTarget = pendingAdminFocus;
-    pendingAdminFocus = '';
-    focusAdminTargetField(focusTarget);
-  }
 }
 
-function focusAdminTargetField(target) {
-  if (target !== 'deployHook') return;
-  const adv = document.getElementById('advancedRulesDetails');
-  if (adv) adv.open = true;
-  const inp = document.getElementById('setDeployHookUrl');
-  if (!inp) return;
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      inp.focus({ preventScroll: true });
-      if (typeof inp.select === 'function') inp.select();
-      inp.classList.remove('field-flash');
-      void inp.offsetWidth;
-      inp.classList.add('field-flash');
-      setTimeout(() => inp.classList.remove('field-flash'), 1200);
-    });
-  });
-}
 function syncColorPresetRing(hex) {
   const norm = String(hex || '').toLowerCase();
   document.querySelectorAll('#colorPresets button[data-pick-color]').forEach((b) => {
@@ -655,7 +615,6 @@ document.getElementById('adminTabs').addEventListener('click', (e) => {
 
 document.getElementById('masterQuotaBtn')?.addEventListener('click', () => {
   pendingAdminTab = 'master';
-  pendingAdminFocus = '';
   document.getElementById('adminBtn').click();
   if (hasAdminAuth()) activateAdminTab('master');
 });

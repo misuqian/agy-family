@@ -20,6 +20,18 @@ const windows = [
 ];
 const sameReset = (a, b) => (!a && !b) || (a && b && Math.abs(a - b) <= RESET_TOLERANCE);
 
+// The first hour can be partial. Its key is the exact UTC cutoff from the client's
+// pre-aggregation scan, so it cannot collide with an older, larger whole-hour total.
+// Only the active partial hour and full hours after it participate in statistics.
+// This keeps previous cutoffs recoverable without deleting usage or weakening MAX().
+export const familyUsageSql = `(SELECT * FROM usage_buckets
+  WHERE bucket_hour_ms >= ? AND (bucket_hour_ms % 3600000 = 0 OR bucket_hour_ms = ?))`;
+
+export function familyUsageParams(settings) {
+  const start = Number(settings?.familyStartAt) || 0;
+  return [start, start];
+}
+
 export function acceptedCoverage(body, { accountStatus, count, blocked, now }) {
   const at = body.usageThroughAt;
   if (!Number.isSafeInteger(at) || at <= 0 || at !== body.syncedAt || at > now + 300_000 ||

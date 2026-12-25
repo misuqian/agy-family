@@ -1,6 +1,6 @@
 // Self-hosting & Cloudflare Workers + D1 deployment engine for the unified `agy-family` CLI.
 // Lets any user both join a Google Family Group (`agy-family join`) and host their own board (`agy-family deploy` / `invite` / `host` / `serve`)
-// from a single global `npm i -g agy-family` installation — zero `git clone` required.
+// from the same source installation.
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -18,7 +18,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from '../../core/src/fs-json.mjs';
-import { normalizeBaseUrl, sameBoardUrl } from '../../core/src/invite.mjs';
+import { INSTALL_COMMAND, normalizeBaseUrl, sameBoardUrl } from '../../core/src/invite.mjs';
 import {
   reconcileMasterBeforeHostAdd,
   reconcileMasterBeforeHostRemove,
@@ -509,7 +509,7 @@ export function stageWorkerWorkspace({ packageRoot, stageDir, wranglerConfig }) 
     const src = join(root, rel);
     if (!existsSync(src)) {
       throw new Error(
-        `Worker bundle files not found at ${src}. Please upgrade agy-family ("npm i -g agy-family@latest").`,
+        `Worker bundle files not found at ${src}. Reinstall from the repository root with "npm install -g .".`,
       );
     }
     const dst = join(stageDir, rel);
@@ -641,7 +641,7 @@ export async function createMemberInvite({
   if (inviteUri && !/^agyfam:\/\/join\?d=[A-Za-z0-9_-]{8,4096}$/.test(inviteUri)) {
     throw new Error('Server returned an invalid invite URI format.');
   }
-  const joinCommand = inviteUri ? `npm i -g agy-family && agy-family join "${inviteUri}"` : '';
+  const joinCommand = inviteUri ? `${INSTALL_COMMAND} && agy-family join "${inviteUri}"` : '';
   return { ...res, inviteUri, joinCommand };
 }
 

@@ -1,6 +1,7 @@
 // Billing cycle/period windows, settings loader, per-member USD caps, client lock policy evaluation,
 // and shared AI Credits reconciliation.
 
+import { familyUsageParams, familyUsageSql } from '../usage-coverage.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { DEFAULT_SETTINGS, INTERNAL_SETTING_KEYS } from '../schema.mjs';
 import { computeBucketUsdServer, DAY_MS, HOUR_MS, roundPct, roundUsd } from './pricing-format.mjs';
@@ -667,8 +668,8 @@ export async function computeMemberCapsSnapshot(db, member, settings, now = Date
 
   const earliest = Math.min(dailyWin.startMs, weeklyWin.startMs, cycleWin.startMs);
   const rows = await db.all(
-    'SELECT bucket_hour_ms, model, est_usd, input_tokens, output_tokens, cache_read_tokens FROM usage_buckets WHERE member_id = ? AND bucket_hour_ms >= ?',
-    [member.id, earliest],
+    `SELECT bucket_hour_ms, model, est_usd, input_tokens, output_tokens, cache_read_tokens FROM ${familyUsageSql} WHERE member_id = ? AND bucket_hour_ms >= ?`,
+    [...familyUsageParams(settings), member.id, earliest],
   );
   return computeMemberCapsFromBuckets(rows, member, settings, now);
 }
@@ -728,8 +729,8 @@ export async function computeCreditsReconciliation(
   const winStartHour = Math.floor(previous.recorded_at / HOUR_MS) * HOUR_MS;
   const winEndHour = Math.floor(latest.recorded_at / HOUR_MS) * HOUR_MS + HOUR_MS;
   const rawWinBuckets = await db.all(
-    'SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, steps, est_usd FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms < ?',
-    [winStartHour, winEndHour],
+    `SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, steps, est_usd FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms < ?`,
+    [...familyUsageParams(settings), winStartHour, winEndHour],
   );
 
   let reportedUsd = 0;

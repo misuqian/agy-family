@@ -8,14 +8,12 @@ import { dirname, join } from 'node:path';
 import { aggregateHourlyBuckets, DEFAULT_LOOKBACK_DAYS, MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC, toHourBucketMs } from './buckets.mjs';
 import {
   applyAccountAttributionFilter,
-  detectLocalActiveAccountHash,
   normalizeSha256Hex,
 } from './account.mjs';
-import { attributeTimestamp } from './account-windows.mjs';
+import { attributeTimestamp, observedAccountHash, readAccountWindows } from './account-windows.mjs';
 import { normalizeBaseUrl } from './invite.mjs';
-import { extractLocalSubscriptionQuota, readMasterConfig } from './quota.mjs';
+import { extractLocalSubscriptionQuota } from './quota.mjs';
 import { scanLocalUsage } from './scanner.mjs';
-import { isHostedUsageSource, USAGE_SOURCES } from './usage-sources.mjs';
 import { AGY_FAMILY_VERSION } from './version.mjs';
 
 const DEFAULT_CLIENT_VERSION = AGY_FAMILY_VERSION;
@@ -140,22 +138,13 @@ export async function buildSyncPayload({
   syncedHashes = null,
   expectedEmailHash = '',
   activeEmailHash = null,
-  hintEmail = '',
-  ideStateDbPath = '',
-  sqlJsModule = null,
   accountLedger = null,
   trustHostedSources = false,
   fullSync = false,
   resendNativeForks = false,
   lookbackDays = DEFAULT_LOOKBACK_DAYS,
   usageSince = null,
-  stateDir = '',
   now,
-  refreshPersonalQuota = true,
-  forcePersonalQuota = false,
-  personalQuotaFetch = null,
-  personalQuotaTimeoutMs = undefined,
-  persistCache = true,
   multiGroup = undefined,
   accountWindows = null,
   familyStartAt = 0,
@@ -179,6 +168,19 @@ export async function buildSyncPayload({
   // Usage sync only reads local SQLite. AGY quota is refreshed by the explicit
   // `agy usage` command boundary and is never fetched from a token or API here.
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
+  const explicit = !accountWindows && activeEmailHash != null;
+  const accountState = accountWindows ?? (cleanExpected && !explicit ? readAccountWindows({ home }) : null);
+  familyStartAt = Number(familyStartAt) > 0 ? Number(familyStartAt) : 0;
+  const activeHash = explicit ? normalizeSha256Hex(activeEmailHash) : observedAccountHash(startNow, accountState);
+  const detected = {
+    emailHash: activeHash || null,
+    source: explicit ? 'explicit' : 'agy-login-status',
+    bySource: { desktop: activeHash, desktopApp: activeHash, ide: activeHash, cli: activeHash },
+  };
+  const attribution = { state: accountState, expectedEmailHash: cleanExpected, familyStartAt };
+  const entryFilter = cleanExpected && (accountState || familyStartAt)
+    ? entry => attributeTimestamp(entry.ts, attribution).decision === 'member'
+    : null;
   const scan = await scanLocalUsage({
     home,
     roots,
@@ -188,77 +190,32 @@ export async function buildSyncPayload({
     expectedEmailHash: cleanExpected,
     trustHostedSources: Boolean(trustHostedSources),
     forceRead: fullSync,
+    entryFilter,
   });
   const sinceMs = startNow - Math.max(1, Number(lookbackDays) || DEFAULT_LOOKBACK_DAYS) * 24 * 60 * 60 * 1000;
   const memberUsageSinceMs =
     usageSince !== null && usageSince !== undefined && Number.isFinite(Number(usageSince)) && Number(usageSince) > 0
       ? toHourBucketMs(Number(usageSince))
       : null;
-  const accountState = accountWindows;
-  familyStartAt = Number(familyStartAt) > 0 ? Number(familyStartAt) : 0;
-  const accountDecisions = new Map();
-  const filteredEntries = scan.entries.filter((entry) => {
-    if (!normalizeSha256Hex(expectedEmailHash) || (!familyStartAt && !accountState)) return true;
-    const decision = attributeTimestamp(entry.ts, { state: accountState, expectedEmailHash, familyStartAt });
-    accountDecisions.set(entry, decision);
-    return decision.decision === 'member' || decision.decision === 'unbound';
-  });
+  // A personal or unverifiable login pauses uploads. Do not mark previously
+  // attributed family rows as permanently excluded while waiting to switch back.
+  const paused = Boolean(cleanExpected && accountState && activeHash !== cleanExpected);
+  const filteredEntries = paused ? [] : scan.entries;
   const allBuckets = aggregateHourlyBuckets(filteredEntries, { sinceMs, now: startNow, preserveSurface: true });
-
-  const detected =
-    activeEmailHash !== null && activeEmailHash !== undefined
-      ? {
-          emailHash: normalizeSha256Hex(activeEmailHash) || null,
-          source: 'explicit',
-          bySource: {
-            desktop: normalizeSha256Hex(activeEmailHash) || null,
-            desktopApp: normalizeSha256Hex(activeEmailHash) || null,
-            ide: normalizeSha256Hex(activeEmailHash) || null,
-            cli: normalizeSha256Hex(activeEmailHash) || null,
-          },
-        }
-      : await detectLocalActiveAccountHash({
-          home,
-          clientKind,
-          expectedEmailHash,
-          hintEmail,
-          ideStateDbPath,
-          sqlJsModule,
-          ...(hasExplicitNow ? { now } : {}),
-          persistCache,
-        });
   const postScanNow = hasExplicitNow ? now : Math.max(startNow, Date.now());
-
-  const verifiedHosted = Array.isArray(scan.verifiedHostedSources) ? scan.verifiedHostedSources : [];
-  const primaryActiveHash =
-    detected.emailHash || (cleanExpected && verifiedHosted.length > 0 ? cleanExpected : null);
-  const primarySource = detected.emailHash
-    ? detected.source || 'none'
-    : cleanExpected && verifiedHosted.length > 0
-      ? 'hosted-token'
-      : detected.source || 'none';
-  const activeBySource = { ...(detected.bySource || {}) };
-  if (cleanExpected) {
-    const cliFallback = detected.bySource?.cli || (detected.emailHash === cleanExpected ? cleanExpected : null);
-    for (const src of USAGE_SOURCES) {
-      if (!isHostedUsageSource(src)) continue;
-      if (verifiedHosted.includes(src)) {
-        activeBySource[src] = cleanExpected;
-      } else if (trustHostedSources) {
-        activeBySource[src] = cliFallback;
-      }
-    }
-  }
 
   const attr = applyAccountAttributionFilter(allBuckets, {
     expectedEmailHash,
-    activeEmailHash: primaryActiveHash || '',
-    activeBySource,
+    activeEmailHash: activeHash,
+    activeBySource: detected.bySource,
     syncedHashes,
-    ledger: accountLedger,
+    // Windowed scans have already excluded personal steps before aggregation.
+    ledger: accountState ? null : accountLedger,
     multiGroup: effectiveMultiGroup,
     now: postScanNow,
   });
+
+  if (paused && !activeHash) attr.hasDeferredUnknown = true;
 
   // Apply usageSince cutoff AFTER account attribution so account-ledger.json still tracks full
   // lookback raw totals; if an admin later moves usageSince earlier (or clears it to null),
@@ -317,20 +274,20 @@ export async function buildSyncPayload({
         ? mismatchSentinelHash
         : effectiveStatus === 'unknown'
           ? null
-          : primaryActiveHash || null;
+          : cleanExpected && activeHash ? activeHash : null;
 
   const rawPlat = typeof process !== 'undefined' ? process.platform : '';
   const platformLabel = rawPlat === 'darwin' ? 'macOS' : rawPlat === 'win32' ? 'Windows' : rawPlat === 'linux' ? 'Linux' : '';
   // An unbound seat may be on another board. Never attach the last active
   // account's quota or a machine-wide master binding to that seat.
-  const subscriptionQuota = cleanExpected && extractLocalSubscriptionQuota({
+  const subscriptionQuota = cleanExpected && !paused && extractLocalSubscriptionQuota({
     home,
     expectedEmailHash: cleanExpected,
     now: postScanNow,
   });
 
   const effectiveDeviceId = String(deviceId || deriveAnonymousDeviceId()).slice(0, 32);
-  const canSendOdometer = Boolean(scan.complete && !(attr.pausedByMismatch && diff.buckets.length === 0));
+  const canSendOdometer = Boolean(!paused && scan.complete && !(attr.pausedByMismatch && diff.buckets.length === 0));
   const sessionCutoffMs = postScanNow - 30 * 24 * 60 * 60 * 1000;
   // Anonymous per-conversation odometer: hashes `deviceId|source:filename` locally so zero filenames/paths leave the device.
   const sessionWatermarks = canSendOdometer && Array.isArray(scan.fileSummaries)
@@ -360,14 +317,14 @@ export async function buildSyncPayload({
     },
     account: {
       emailHash: effectiveReportedHash,
-      source: primarySource,
+      source: detected.source,
       status: effectiveStatus,
       ...(familyStartAt ? { familyStartAt } : {}),
-      ...(accountState ? (() => {
+      ...(accountState && !paused ? (() => {
         let estimatedBuckets = 0;
         let observedBuckets = 0;
         for (const entry of filteredEntries) {
-          const provenance = accountDecisions.get(entry)?.provenance;
+          const { provenance } = attributeTimestamp(entry.ts, attribution);
           if (provenance === 'estimated-before-first-check') estimatedBuckets += 1;
           else if (provenance === 'observed') observedBuckets += 1;
         }
@@ -382,7 +339,7 @@ export async function buildSyncPayload({
       })() : {}),
     },
     syncedAt: postScanNow,
-    ...(scan.complete &&
+    ...(!paused && scan.complete &&
     !attr.hasDeferredUnknown &&
     ['verified', 'unbound', 'mismatch'].includes(effectiveStatus) &&
     lookbackDays >= 7

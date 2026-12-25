@@ -2,7 +2,8 @@
 // family percentage share resolution, and pricing-weighted weekly pool attribution.
 
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
-import { QUOTA_STALE_MS, QUOTA_WINDOWS, normalizeQuotaSource } from '../../../core/src/quota-windows.mjs';
+export { classifyQuotaPoolForModel } from '../../../core/src/quota-windows.mjs';
+import { classifyQuotaPoolForModel, QUOTA_STALE_MS, QUOTA_WINDOWS, normalizeQuotaSource } from '../../../core/src/quota-windows.mjs';
 import { runBatchRead } from '../http-utils.mjs';
 import { assessQuotaWindows, previousWeeklyRate } from '../usage-coverage.mjs';
 import { normalizeUnlimitedQuotaPools } from './caps-lock.mjs';
@@ -935,21 +936,6 @@ export function resolveFamilyQuotas(membersRaw = [], { pool = null } = {}) {
     });
   }
   return result;
-}
-
-export function classifyQuotaPoolForModel(rawModel) {
-  const s = String(rawModel || '').toLowerCase();
-  if (
-    s.includes('claude') ||
-    s.includes('opus') ||
-    s.includes('sonnet') ||
-    s.includes('haiku') ||
-    s.includes('fable') ||
-    s.includes('gpt')
-  ) {
-    return 'thirdParty';
-  }
-  return s.includes('gemini') ? 'gemini' : null;
 }
 
 /**

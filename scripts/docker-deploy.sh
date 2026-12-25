@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# One-command Docker deployment for agy-family (no git clone required).
-# Usage:
-#   curl -fsSL https://raw.githubusercontent.com/xy-tuoren/agy-family/main/scripts/docker-deploy.sh | bash
+# Build the checked-out agy-family server locally.
+# Usage from the repository root:
+#   bash scripts/docker-deploy.sh
 # Optional env vars:
 #   AGY_FAMILY_DIR=~/agy-family PORT=8787 BOARD_TITLE="My Family Board" PUBLIC_BASE_URL=https://...
 
 set -euo pipefail
 
 INSTALL_DIR="${AGY_FAMILY_DIR:-$HOME/agy-family}"
-PORT="${PORT:-8787}"
+PORT="${PORT:-}"
 BIND_HOST="${BIND_HOST:-127.0.0.1}"
 BOARD_TITLE="${BOARD_TITLE:-Antigravity Family Board}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 TRUST_PROXY="${TRUST_PROXY:-}"
-IMAGE="${AGY_FAMILY_IMAGE:-ghcr.io/xy-tuoren/agy-family:latest}"
+SOURCE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ ! -f "$SOURCE_DIR/Dockerfile" ] || [ ! -f "$SOURCE_DIR/docker-compose.yml" ]; then
+  echo "Error: run bash scripts/docker-deploy.sh from a checkout of agy-family." >&2
+  exit 1
+fi
 
 # Strip CR/LF from user-supplied env vars to prevent .env / YAML injection
 sanitize_line() { printf '%s' "$1" | tr -d '\r\n'; }
@@ -21,14 +25,16 @@ BOARD_TITLE="$(sanitize_line "$BOARD_TITLE")"
 PUBLIC_BASE_URL="$(sanitize_line "$PUBLIC_BASE_URL")"
 TRUST_PROXY="$(sanitize_line "$TRUST_PROXY")"
 BIND_HOST="$(sanitize_line "$BIND_HOST")"
-IMAGE="$(sanitize_line "$IMAGE")"
+
+# Never source an existing .env as executable shell code. Only read the
+# published numeric port needed to probe the service after a restart.
+if [ -z "$PORT" ] && [ -f "$INSTALL_DIR/.env" ]; then
+  PORT="$(sed -nE 's/^PORT=([0-9]+)[[:space:]]*$/\1/p' "$INSTALL_DIR/.env" | tail -n 1)"
+fi
+PORT="${PORT:-8787}"
 
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   echo "Error: PORT must be an integer between 1 and 65535 (got: $PORT)." >&2
-  exit 1
-fi
-if [[ "$IMAGE" =~ [[:space:]\"\'\`\$] ]]; then
-  echo "Error: Invalid AGY_FAMILY_IMAGE value." >&2
   exit 1
 fi
 if [[ "$BIND_HOST" =~ [[:space:]\"\'\`\$] ]]; then
@@ -83,42 +89,25 @@ EOF
   chmod 600 .env
 fi
 
-cat > docker-compose.yml <<EOF
-services:
-  agy-family:
-    image: ${IMAGE}
-    container_name: agy-family
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    ports:
-      - "\${BIND_HOST:-127.0.0.1}:\${PORT:-8787}:8787"
-    env_file:
-      - .env
-    environment:
-      DB_PATH: /data/agy-family.db
-    volumes:
-      - agy_family_data:/data
+echo "Building agy-family from $SOURCE_DIR..."
+"${COMPOSE_CMD[@]}" --project-name "$(basename "$PWD")" --env-file "$PWD/.env" \
+  -f "$SOURCE_DIR/docker-compose.yml" up -d --build
 
-volumes:
-  agy_family_data:
-EOF
-
-echo "Pulling ${IMAGE} and starting agy-family..."
-"${COMPOSE_CMD[@]}" pull
-"${COMPOSE_CMD[@]}" up -d
-
+HEALTHY=0
 echo -n "Waiting for health check on http://127.0.0.1:${PORT}/health "
 for _ in $(seq 1 20); do
   if curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+    HEALTHY=1
     echo "OK!"
     break
   fi
   echo -n "."
   sleep 1
 done
+if [ "$HEALTHY" -ne 1 ]; then
+  echo "Failed. Check the agy-family container logs and the port in $INSTALL_DIR/.env." >&2
+  exit 1
+fi
 
 echo ""
 echo "============================================================"

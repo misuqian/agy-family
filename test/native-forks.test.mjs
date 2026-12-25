@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { buildSyncPayload, HOUR_MS, pushSyncPayload } from '../packages/core/src/index.mjs';
+import { buildSyncPayload, hashEmailSha256, HOUR_MS, pushSyncPayload } from '../packages/core/src/index.mjs';
 import { createApp } from '../packages/server-core/src/index.mjs';
 import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 import { pushClientSync } from '../packages/cli/src/client-state.mjs';
 import { makeStepMetadata } from './fixtures/usage.mjs';
 
+const email = 'fork-test@example.org';
+const expectedHash = hashEmailSha256(email);
 const now = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
 const step = n => makeStepMetadata({ tsMs: now - HOUR_MS + n * 1000, input: 1000 + n });
 
@@ -29,7 +31,7 @@ async function board(t, options = {}) {
     assert.ok(response.ok, JSON.stringify(result.error));
     return result;
   }
-  const { token } = await request('/api/admin/members', { name: 'Fork test', ...options });
+  const { token } = await request('/api/admin/members', { name: 'Fork test', email, ...options });
   return {
     sync: payload => request('/api/sync', payload, token),
     member: async () => (await request('/api/board?period=7d')).members[0],
@@ -161,7 +163,12 @@ test('an excluded personal fork contributes no correction counters after switchi
 });
 
 async function forkUpgrade(t, product = 'antigravity') {
-  const { home, file, append, build } = fixture(t, product);
+  const { home, file, append, build: scan } = fixture(t, product);
+  const build = (options = {}) => scan({
+    expectedEmailHash: expectedHash,
+    accountWindows: { windows: [{ from: 1, status: 'observed', emailHash: expectedHash }] },
+    ...options,
+  });
   append(file('parent'), Array.from({ length: 120 }, (_, n) => n + 1));
   copyFileSync(file('parent'), file('branch'));
   append(file('branch'), [121, 122]);
@@ -343,7 +350,7 @@ test('a native correction in the first of two batches survives interruption with
 test('an offline pre-upgrade retry cannot put the duplicated parent back into the corrected hour', async t => {
   const { old, corrected, build, home } = await forkUpgrade(t);
   const service = await board(t);
-  const cfg = { url: service.url, token: service.token, memberId: 'member' };
+  const cfg = { url: service.url, token: service.token, memberId: 'member', expectedEmailHash: expectedHash };
   await service.sync(old);
   await assert.rejects(pushClientSync({
     cfg, home, payload: old, nextSyncedHashes: {},
@@ -361,7 +368,7 @@ test('an offline pre-upgrade retry cannot put the duplicated parent back into th
 test('a fork made offline cannot inflate a previously acknowledged unchanged hour on upgrade', async t => {
   const { old, corrected, build, home } = await forkUpgrade(t);
   const service = await board(t);
-  const cfg = { url: service.url, token: service.token, memberId: 'member' };
+  const cfg = { url: service.url, token: service.token, memberId: 'member', expectedEmailHash: expectedHash };
   const original = structuredClone(corrected);
   delete original.nativeForks;
   delete original.buckets[0].forkCopies;

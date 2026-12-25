@@ -1,12 +1,12 @@
-// Minimal official AGY hook integration.
-// Only Stop and PreInvocation are registered. Stop performs local-only quota
-// statistics. PreInvocation reads the cached lock snapshot and can terminate a
-// locked invocation without making a network request. No StatusLine, token,
-// credential, prompt mutation, or model proxy logic belongs here.
+// Stop computes local usage and schedules eligible syncs. PreInvocation reads only
+// local account windows and the matching board's most recent lock snapshot.
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { observedAccountHash, readAccountWindows } from '../../core/src/account-windows.mjs';
+import { normalizeModelName } from '../../core/src/protobuf.mjs';
+import { classifyQuotaPoolForModel } from '../../core/src/quota-windows.mjs';
 import { AGY_FAMILY_VERSION } from '../../core/src/version.mjs';
 import { writeJsonAtomic, readJsonSafe } from '../../core/src/fs-json.mjs';
 import { clientConfigDir, readClientMemberships, resolveMembershipStateDir } from './client-state.mjs';
@@ -80,37 +80,24 @@ export function readHookStatus({ home = homedir() } = {}) {
   };
 }
 
-function readCachedLock(home, cfg) {
-  const dir = resolveMembershipStateDir(home, cfg);
-  const lock = readJsonSafe(join(dir, 'lock-state.json'));
-  const result = readJsonSafe(join(dir, 'last-result.json'));
-  return { lock, result };
-}
-
 function lockIsActive(lock, now = Date.now()) {
   if (!lock || lock.locked !== true) return false;
   const until = Number(lock.until) || 0;
   return !until || until > now;
 }
 
-function modelPool(modelName) {
-  const model = String(modelName || '').toLowerCase();
-  if (/claude|anthropic|third[-_ ]?party/.test(model)) return 'thirdParty';
-  if (/gemini|google/.test(model)) return 'gemini';
-  return '';
-}
-
 function lockApplies(lock, modelName, now = Date.now()) {
   if (!lockIsActive(lock, now)) return false;
   const pools = Array.isArray(lock.lockedPools) ? lock.lockedPools : [];
   if (pools.length === 0) return true;
-  const pool = modelPool(modelName);
+  // Auto and unknown models may route to a locked pool.
+  const pool = classifyQuotaPoolForModel(normalizeModelName(modelName));
   return !pool || pools.includes(pool);
 }
 
 export function buildPreInvocationBlock(message) {
   return {
-    errorMessage: { userMessage: String(message || '当前家庭组额度已暂停使用。').slice(0, 1000) },
+    injectSteps: [{ errorMessage: { userMessage: String(message || '当前家庭组额度已暂停使用。').slice(0, 1000) } }],
     terminationBehavior: 'terminate',
   };
 }
@@ -154,26 +141,31 @@ export function runPreInvocationHook({
   payload = {},
   now = Date.now(),
 } = {}) {
-  const memberships = readClientMemberships(home).memberships.filter((m) => m?.url && m?.token);
-  const modelName = payload.modelName || payload.model || '';
-  for (const cfg of memberships) {
-    const { lock, result } = readCachedLock(home, cfg);
-    const role = String(lock?.role || result?.member?.role || cfg?.role || '').toLowerCase();
-    if (role === 'manager') continue;
-    const activeLock = lock?.lock || result?.member?.lock || lock;
-    if (lockApplies(activeLock, modelName, now)) {
-      const name = result?.member?.name || cfg.memberName || '家庭成员';
-      const pool = Array.isArray(activeLock.lockedPools) && activeLock.lockedPools.length === 1
-        ? (activeLock.lockedPools[0] === 'thirdParty' ? '第三方模型池' : 'Gemini 模型池')
-        : '家庭组额度';
-      return buildPreInvocationBlock(`${name}的${pool}已达到限制，当前请求已暂停。请联系管理员确认额度或等待额度周期重置。`);
-    }
+  const active = observedAccountHash(now, readAccountWindows({ home }));
+  if (!active) return {};
+  const modelName = payload?.modelName || payload?.model || '';
+  for (const cfg of readClientMemberships(home).memberships) {
+    if (!cfg.url || !cfg.token || cfg.expectedEmailHash !== active) continue;
+    const snapshot = readJsonSafe(join(resolveMembershipStateDir(home, cfg), 'lock-state.json'));
+    if (snapshot?.url !== cfg.url || (cfg.memberId && snapshot.memberId !== cfg.memberId)) continue;
+    if (snapshot.expectedEmailHash && snapshot.expectedEmailHash !== active) continue;
+    const lock = snapshot.lock;
+    if ((snapshot.role || cfg.role) === 'manager' && lock?.source !== 'manual') continue;
+    if (!lockApplies(lock, modelName, now)) continue;
+    const reason = lock.source === 'manual' ? '管理员已手动暂停此家庭账号。'
+      : lock.lockedPools?.length === 1
+        ? (lock.lockedPools[0] === 'thirdParty' ? '第三方模型池已超额，可手动选择 Gemini。' : 'Gemini 模型池已超额，可手动选择第三方模型。')
+        : '家庭组额度已达到限制。';
+    return buildPreInvocationBlock(reason + '如已切换账号，请运行 agy-family account check。额度调整后可运行 agy-family sync 更新。');
   }
   return {};
 }
 
 export async function runHookEvent({ event, home = homedir(), payload = {}, now = Date.now(), cliPath = '' } = {}) {
-  if (event === 'stop') return runStopHookLocal({ home, now, quiet: true, cliPath });
+  if (event === 'stop') {
+    await runStopHookLocal({ home, now, quiet: true, cliPath });
+    return {};
+  }
   if (event === 'pre-invocation') return runPreInvocationHook({ home, payload, now });
   throw new Error(`Unsupported AGY Hook event: ${event}`);
 }

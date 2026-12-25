@@ -1,17 +1,17 @@
-// State shared by terminal and slash-command joins and syncs (supports multi-group memberships).
+// State shared by CLI joins, manual syncs and Stop Hook batches.
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic as writeCoreJsonAtomic } from '../../core/src/fs-json.mjs';
 import {
-  AGY_FAMILY_VERSION, bucketFingerprint, bucketKey, buildSyncPayload, decodeInviteInput, fetchMemberIdentity, getOrCreateSharedDeviceId,
-  hasLocalHostedConversationDbs, listMasterConfigs, normalizeSha256Hex, pruneQuotaCacheAccounts, pushSyncPayload, sameBoardUrl, toHourBucketMs,
+  bucketFingerprint, bucketKey, decodeInviteInput, fetchMemberIdentity, getOrCreateSharedDeviceId,
+  listMasterConfigs, normalizeSha256Hex, pruneQuotaCacheAccounts, pushSyncPayload, sameBoardUrl, toHourBucketMs,
 } from '../../core/src/index.mjs';
 
 import { captureUnconfirmed, pruneReplayRecords, reconcileReplayTotals } from './replay-totals.mjs';
-import { cancelPendingSync, pendingScope, withClientConfigLock } from './pending-sync.mjs';
-import { readAgyLoginStatus } from '../../core/src/account-windows.mjs';
+import { pendingScope, withClientConfigLock, withClientSyncLock } from './pending-sync.mjs';
+import { checkActiveAccount } from '../../core/src/account-windows.mjs';
 
 const MEMBERSHIP_STATE_REL_RE = /^memberships\/[a-zA-Z0-9_-]{1,64}$/;
 
@@ -25,6 +25,8 @@ const MEMBERSHIP_RESET_FILES = [
   'expired-buckets.json',
   'last-payload.json',
   'last-result.json',
+  'local-stats.json',
+  'local-reminder.json',
   'last-reminder.json',
   'last-version-reminder.json',
   'lock-state.json',
@@ -395,11 +397,6 @@ function pruneDepartedQuotaAuth(home, departedHashes = []) {
 
 export function wipeMembershipState(home = homedir(), membership = null, { includeDir = true } = {}) {
   const dir = resolveMembershipStateDir(home, membership);
-  try {
-    cancelPendingSync(home, { stateDir: dir });
-  } catch {
-    // Best-effort cancellation (e.g. if directory is already gone or locked on Windows).
-  }
   const wipeJsonFiles = () => {
     for (const file of MEMBERSHIP_RESET_FILES) {
       try {
@@ -415,7 +412,7 @@ export function wipeMembershipState(home = homedir(), membership = null, { inclu
         rmSync(dir, { recursive: true, force: true });
         return;
       } catch {
-        // Windows EBUSY when a detached drain-pending worker still holds upload-lock.db open:
+        // Windows EBUSY when a sync process still holds upload-lock.db open:
         // remove JSON credentials/checkpoints gracefully so leave/join never aborts.
         wipeJsonFiles();
         try {
@@ -428,44 +425,6 @@ export function wipeMembershipState(home = homedir(), membership = null, { inclu
     return;
   }
   wipeJsonFiles();
-}
-
-export function cancelAllPendingSyncs(home = homedir()) {
-  const base = clientConfigDir(home);
-  try {
-    cancelPendingSync(home, { stateDir: base });
-  } catch {
-    // Best-effort cancellation.
-  }
-  const { memberships } = readClientMemberships(home);
-  const visited = new Set([base]);
-  for (const m of memberships) {
-    const dir = resolveMembershipStateDir(home, m);
-    if (visited.has(dir)) continue;
-    visited.add(dir);
-    try {
-      cancelPendingSync(home, { stateDir: dir });
-    } catch {
-      // Best-effort cancellation.
-    }
-  }
-  const subRoot = join(base, 'memberships');
-  try {
-    if (existsSync(subRoot)) {
-      for (const entry of readdirSync(subRoot)) {
-        const dir = join(subRoot, entry);
-        if (visited.has(dir)) continue;
-        visited.add(dir);
-        try {
-          cancelPendingSync(home, { stateDir: dir });
-        } catch {
-          // Best-effort cancellation.
-        }
-      }
-    }
-  } catch {
-    // Ignore read errors.
-  }
 }
 
 export function updateMembershipRecord(home = homedir(), cfg, patch = {}) {
@@ -522,7 +481,6 @@ export function removeClientMembership(home = homedir(), selector = '', { all = 
   // Wipe membership directories AFTER updating client.json so in-flight workers fail
   // assertCurrentClient immediately and Windows EBUSY on open SQLite files cannot abort leave.
   if (outcome.wipeAll) {
-    cancelAllPendingSyncs(home);
     for (const m of outcome.removed) {
       wipeMembershipState(home, m);
     }
@@ -545,9 +503,7 @@ export function removeClientMembership(home = homedir(), selector = '', { all = 
   return outcome;
 }
 
-// Keep `lock-state.json` fresh whenever ANY sync succeeds (CLI, Stop drain-pending, or /family sync),
-// recording local clock (`checkedAt`) and server clock (`serverSyncedAt`) separately so PC clock skew
-// can never let an older lock snapshot override a newer unlock from the server.
+// Use the server timestamp to reject stale responses after a newer unlock.
 export function writeLockStateFromSyncResult(res, { cfg, home = homedir(), now = Date.now() } = {}) {
   if (!cfg?.url || !res?.member?.lock || typeof res.member.lock !== 'object') return false;
   try {
@@ -558,11 +514,14 @@ export function writeLockStateFromSyncResult(res, { cfg, home = homedir(), now =
       prev &&
       prev.url === cfg.url &&
       (!cfg.memberId || !prev.memberId || prev.memberId === cfg.memberId);
+    if (cfg.memberId && res.member.id && cfg.memberId !== res.member.id) return false;
     const serverSyncedAt = Number(res.syncedAt) || 0;
+    if (prevSame && Number(prev.serverSyncedAt) > serverSyncedAt) return false;
     const snap = {
       url: cfg.url,
       memberId: res.member.id || cfg.memberId || (prevSame ? prev.memberId : null) || null,
-      role: res.member.role || (prevSame ? prev.role : null) || null,
+      expectedEmailHash: normalizeSha256Hex(res.member.expectedEmailHash || cfg.expectedEmailHash),
+      role: res.member.role || cfg.role || (prevSame ? prev.role : null) || null,
       checkedAt: now,
       syncedAt: now,
       serverSyncedAt,
@@ -618,7 +577,7 @@ export async function joinFamilyBoard(
   const identity = await fetchMemberIdentity({ ...invite, deviceId, fetchFn });
   const incomingHash = normalizeSha256Hex(identity.expectedEmailHash);
   if (!incomingHash) throw new Error('该邀请码没有绑定家庭邮箱，已拒绝加入。请让管理员重新发送带 --email 的邀请码。');
-  const account = await readAgyLoginStatus({ home });
+  const { observed: account } = await checkActiveAccount({ home, force: true, automatic: true, now });
   if (!account.ok || !account.emailHash) {
     throw new Error('无法确认当前 AGY 账号。请先在官方客户端登录，再重试加入。');
   }
@@ -846,7 +805,8 @@ export async function refreshSyncBinding(cfg, home, deviceId, fetchFn) {
   const current = assertCurrentClient(cfg, home);
   if (current.memberId && current.memberId !== identity.memberId) throw new Error('Family membership changed during sync.');
   const previous = normalizeSha256Hex(current.expectedEmailHash || cfg.expectedEmailHash);
-  const expected = identity.expectedEmailHash || previous;
+  const expected = normalizeSha256Hex(identity.expectedEmailHash);
+  if (!expected) throw new Error('该成员尚未绑定 AGY 邮箱，已暂停同步。请联系管理员绑定邮箱。');
   const nextUsageSince =
     identity.usageSince !== undefined ? normalizeUsageSince(identity.usageSince) : current.usageSince;
   const usageSinceChanged =
@@ -864,6 +824,20 @@ export async function refreshSyncBinding(cfg, home, deviceId, fetchFn) {
       rmSync(join(dir, 'synced-hashes.json'), { force: true });
       rmSync(join(dir, 'last-payload.json'), { force: true });
       rmSync(join(dir, 'last-result.json'), { force: true });
+      rmSync(join(dir, 'lock-state.json'), { force: true });
+    }
+    if (familyStartChanged) {
+      // Pending entries are already aggregated. Rebuild any hour clipped by the old
+      // or new cutoff from local records, without dropping unrelated pending usage.
+      const pendingPath = join(dir, 'pending-buckets.json');
+      const pending = readJsonSafe(pendingPath);
+      if (Array.isArray(pending?.buckets)) {
+        const oldStart = Number(current.familyStartAt) || 0;
+        const oldPartialHour = oldStart % 3_600_000 ? toHourBucketMs(oldStart) : null;
+        const buckets = pending.buckets.filter(b => b.hourMs >= (nextFamilyStartAt || 0) && b.hourMs !== oldPartialHour);
+        if (buckets.length) writeJsonAtomic(pendingPath, { ...pending, buckets }, 0o600);
+        else rmSync(pendingPath, { force: true });
+      }
     }
     if (usageSinceChanged) {
       reconcileUsageSinceState(dir, current.usageSince, nextUsageSince);
@@ -884,22 +858,7 @@ export async function refreshSyncBinding(cfg, home, deviceId, fetchFn) {
   });
 }
 
-function hasUnconfirmedReplayPending(dir) {
-  if (readJsonSafe(join(dir, 'last-result.json'))?.blockedByMinVersion) return true;
-  const savedPending = readJsonSafe(join(dir, 'pending-buckets.json'));
-  if (savedPending && !savedPending.stagedOnly) return true;
-  const savedBasis = readJsonSafe(join(dir, 'replay-totals.json'));
-  if (savedBasis) {
-    if (!savedBasis.stagedOnly) return true;
-    const buckets = savedBasis.buckets && typeof savedBasis.buckets === 'object' ? Object.values(savedBasis.buckets) : [];
-    if (buckets.some((entry) => entry?.retain)) return true;
-  }
-  return false;
-}
-
-// Refresh the board binding on each normal sync so administrator changes to
-// familyStartAt reach the client without a separate compatibility mechanism.
-// The response is metadata-only and contains no AGY credentials.
+// Refresh the board binding and cutoff before every upload, including quiet syncs.
 export async function maybeRefreshSyncBinding(cfg, home, deviceId, fetchFn) {
   if (!cfg?.url || !cfg?.token) return;
   await refreshSyncBinding(cfg, home, deviceId, fetchFn);
@@ -1024,7 +983,7 @@ export function expiredUsageNotice(count, membership = null) {
   return count > 0 ? `有 ${count} 个小时桶超出服务端 400 天接收期限，未能补传。已保存在本机 ${rel}。` : '';
 }
 
-export async function pushClientSync({ cfg, payload, nextSyncedHashes, attributedHashes = nextSyncedHashes, scan, home, fetchFn, assertCurrent, trustHostedSources }) {
+function prepareUsageJournal({ cfg, payload, attributedHashes, scan, home, assertCurrent, trustHostedSources }) {
   const dir = resolveMembershipStateDir(home, cfg);
   const path = join(dir, 'synced-hashes.json');
   const pendingPath = join(dir, 'pending-buckets.json');
@@ -1088,6 +1047,37 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
   assertCurrent?.();
   if (pending.size || saved) checkpoint();
 
+  return { dir, path, scope, effectiveTrustHosted, payloadPath, archivePath, expired, pending,
+    canReplay, fresh, bases, saveBasis, checkpoint };
+}
+
+// Reuse the full local scan that Stop already performed. Never wait for a
+// network upload holding this member's lock and never schedule a retry here.
+export async function stageLocalTurnSnapshot({ cfg, home, payload, scan, attributedHashes }) {
+  const binding = normalizeSha256Hex(cfg?.expectedEmailHash);
+  if (!cfg?.memberId || !binding || !scan?.complete ||
+      payload?.account?.status !== 'verified' || payload.account.emailHash !== binding) return 0;
+  const dir = resolveMembershipStateDir(home, cfg);
+  const count = await withClientSyncLock(home, () => {
+    const current = assertCurrentClient(cfg, home);
+    if (current.expectedEmailHash !== binding || (current.familyStartAt || 0) !== (cfg.familyStartAt || 0) ||
+        (current.usageSince || 0) !== (cfg.usageSince || 0) || !!current.trustHostedSources !== !!cfg.trustHostedSources) return 0;
+    const synced = readJsonSafe(join(dir, 'synced-hashes.json')) || {};
+    const buckets = payload.buckets.filter(b => synced[bucketKey(b)] !== bucketFingerprint(b));
+    const { pending, bases, saveBasis } = prepareUsageJournal({
+      cfg, payload: { ...payload, buckets }, attributedHashes, scan, home,
+    });
+    if (pending.size && captureUnconfirmed(bases, pending, scan, attributedHashes, true)) saveBasis();
+    return pending.size;
+  }, { stateDir: dir, skipIfBusy: true });
+  return count ?? 0;
+}
+
+export async function pushClientSync({ cfg, payload, nextSyncedHashes, attributedHashes = nextSyncedHashes, scan, home, fetchFn, assertCurrent, trustHostedSources }) {
+  const { dir, path, scope, effectiveTrustHosted, payloadPath, archivePath, expired, pending,
+    canReplay, fresh, bases, saveBasis, checkpoint } = prepareUsageJournal({
+      cfg, payload, attributedHashes, scan, home, assertCurrent, trustHostedSources,
+    });
   const deferred = !canReplay && pending.size > 0;
   const outgoing = { ...payload, buckets: canReplay ? [...pending.values()] : fresh };
   if (deferred) {
@@ -1100,7 +1090,7 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
   for (const b of fresh) delete confirmed[bucketKey(b)];
   for (const key of expired.keys()) delete confirmed[key];
   const baselinePath = join(dir, 'local-odometer-baseline.json');
-  const baselineScope = JSON.stringify([scope, effectiveTrustHosted]);
+  const baselineScope = JSON.stringify([scope, effectiveTrustHosted, cfg.familyStartAt || 0]);
   const prevBaseline = readJsonSafe(baselinePath);
   const syncEvalNow = Number(payload.syncedAt) || Date.now();
   const tamperEval =
@@ -1194,179 +1184,5 @@ export async function pushClientSync({ cfg, payload, nextSyncedHashes, attribute
     expiredBucketCount: expired.size,
     lowerBoundBucketCount: Object.values(bases).filter(b => !b.rows).length,
     usageSyncComplete,
-  };
-}
-
-// Local-only throttled turn staging (#52): runs inside detached `drain-pending` while waiting
-// for `syncIntervalSeconds` to elapse so newly completed turns are locked into the step-digest
-// journal (`pending-buckets.json` + `replay-totals.json`) before a user can delete local chats,
-// and detects local deletion / step shrinkage to immediately bypass the remaining throttle delay.
-export async function stageLocalTurnSnapshot({
-  cfg,
-  home = homedir(),
-  trustHostedSources,
-  lookbackDays = 31,
-  assertCurrent,
-  now,
-} = {}) {
-  if (!cfg?.url || !cfg?.token || !cfg?.memberId) {
-    return { staged: false, regressionDetected: false, forceImmediate: false };
-  }
-  const dir = resolveMembershipStateDir(home, cfg);
-  const scanCachePath = join(dir, 'scan-cache.json');
-  const syncedHashesPath = join(dir, 'synced-hashes.json');
-  const accountLedgerPath = join(dir, 'account-ledger.json');
-  const pendingPath = join(dir, 'pending-buckets.json');
-  const basisPath = join(dir, 'replay-totals.json');
-  const archivePath = join(dir, 'expired-buckets.json');
-  const baselinePath = join(dir, 'local-odometer-baseline.json');
-  const lastResPath = join(dir, 'last-result.json');
-
-  assertCurrent?.();
-  const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId || '', persist: true });
-  const cache = readJsonSafe(scanCachePath);
-  const prevHashes = readJsonSafe(syncedHashesPath);
-  const prevLedger = readJsonSafe(accountLedgerPath);
-  const prevResult = readJsonSafe(lastResPath);
-  const effectiveTrustHosted =
-    trustHostedSources !== undefined ? Boolean(trustHostedSources) : Boolean(cfg.trustHostedSources);
-
-  const {
-    payload,
-    scan,
-    attributedHashes,
-    nextAccountLedger,
-    verifiedBucketKeys,
-    detectedAccount,
-  } = await buildSyncPayload({
-    deviceId,
-    clientKind: 'cli',
-    clientVersion: AGY_FAMILY_VERSION,
-    home,
-    fileCache: cache,
-    syncedHashes: prevHashes,
-    expectedEmailHash: cfg.expectedEmailHash || '',
-    accountLedger: prevLedger,
-    trustHostedSources: effectiveTrustHosted,
-    fullSync: false,
-    resendNativeForks: prevResult?.resendNativeForks === true,
-    lookbackDays,
-    usageSince: cfg.usageSince ?? null,
-    stateDir: dir,
-    ...(now !== undefined ? { now } : {}),
-    refreshPersonalQuota: false,
-    persistCache: false,
-  });
-
-  if (!scan?.supported || scan.readFailed) {
-    return { staged: false, regressionDetected: false, forceImmediate: false };
-  }
-  assertCurrent?.();
-
-  if (scan.cacheDirty !== false || !existsSync(scanCachePath)) {
-    writeJsonAtomic(scanCachePath, scan.nextCache, 0o600);
-  }
-
-  const binding = normalizeSha256Hex(cfg.expectedEmailHash);
-  const canReplay = !binding || (payload.account?.status === 'verified' && payload.account.emailHash === binding);
-  if (!canReplay) {
-    // Never mutate `account-ledger.json` or stage buckets during throttled non-replayable scans:
-    // Do not mutate the account ledger during a non-replayable account mismatch scan.
-    return { staged: false, regressionDetected: false, forceImmediate: false };
-  }
-
-  const excludeOrca = Boolean(binding && !effectiveTrustHosted);
-  const scope = JSON.stringify([pendingScope(cfg), cfg.memberId || '', payload.deviceId, binding]);
-  const archive = readJsonSafe(archivePath);
-  const expired = new Map((archive?.scope === scope ? archive.buckets : []).map((b) => [bucketKey(b), b]));
-  const fresh = payload.buckets.filter(
-    (bucket) => !expired.has(bucketKey(bucket)) && !(excludeOrca && bucket.source === 'orca'),
-  );
-
-  // Account attribution is determined by local account-windows.json. No AGY
-  // credential or integration state is consulted here.
-
-  if (nextAccountLedger) {
-    writeJsonAtomic(accountLedgerPath, nextAccountLedger, 0o600);
-  }
-
-  const savedPending = readJsonSafe(pendingPath);
-  const hadUnconfirmedPending = Boolean(savedPending?.scope === scope && !savedPending.stagedOnly);
-  const pending = new Map();
-  if (savedPending?.scope === scope && Array.isArray(savedPending.buckets)) {
-    for (const bucket of savedPending.buckets) pending.set(bucketKey(bucket), bucket);
-  }
-  for (const key of expired.keys()) pending.delete(key);
-
-  const savedBasis = readJsonSafe(basisPath);
-  const hadUnconfirmedBasis = Boolean(savedBasis?.scope === scope && !savedBasis.stagedOnly);
-  const bases = savedBasis?.scope === scope && savedBasis.buckets ? { ...savedBasis.buckets } : {};
-  let basisDirty = pruneReplayRecords(bases);
-  if (excludeOrca) {
-    for (const [key, bucket] of pending) if (bucket.source === 'orca') pending.delete(key);
-    for (const key of Object.keys(bases)) {
-      if (key.split('|', 2)[1] !== 'orca') continue;
-      delete bases[key];
-      basisDirty = true;
-    }
-  }
-
-  if (reconcileReplayTotals(fresh, pending, bases, scan, attributedHashes, true)) {
-    basisDirty = true;
-  }
-  if (pending.size > 0 && captureUnconfirmed(bases, pending, scan, attributedHashes, true)) {
-    basisDirty = true;
-  }
-
-  const hasRetainedDivergence = Object.values(bases).some((entry) => Boolean(entry?.retain));
-  const stagedOnly = !hadUnconfirmedPending && !hadUnconfirmedBasis && !hasRetainedDivergence;
-
-  if (basisDirty || (savedBasis && savedBasis.scope !== scope)) {
-    if (Object.keys(bases).length > 0) {
-      writeJsonAtomic(basisPath, { scope, stagedOnly, buckets: bases }, 0o600);
-    } else if (existsSync(basisPath)) {
-      rmSync(basisPath, { force: true });
-    }
-  }
-  if (pending.size > 0) {
-    writeJsonAtomic(pendingPath, { scope, stagedOnly, buckets: [...pending.values()] }, 0o600);
-  } else if (savedPending) {
-    rmSync(pendingPath, { force: true });
-  }
-
-  let regressionDetected = false;
-  let forceImmediate = false;
-  if (scan.complete && payload.odometer) {
-    const baselineScope = JSON.stringify([scope, effectiveTrustHosted]);
-    const prevBaseline = readJsonSafe(baselinePath);
-    const evalNow = now !== undefined ? now : Number(payload.syncedAt) || Date.now();
-    const tamper = evaluateLocalTamperBaseline({
-      prevBaseline,
-      baselineScope,
-      odometer: payload.odometer,
-      sessionWatermarks: payload.sessionWatermarks,
-      now: evalNow,
-    });
-    regressionDetected = tamper.regressionDetected;
-    forceImmediate = Boolean(tamper.forceImmediate && !prevResult?.blockedByMinVersion);
-    if (tamper.nextBaseline) {
-      writeJsonAtomic(
-        baselinePath,
-        {
-          ...tamper.nextBaseline,
-          // Stamp `lastForcedAt` when issuing `forceImmediate` so repeated Stop turns during a server
-          // outage / 429 / 500 cannot spam unthrottled requests within the 15s cooldown window.
-          lastForcedAt: forceImmediate ? evalNow : tamper.nextBaseline.lastForcedAt,
-        },
-        0o600,
-      );
-    }
-  }
-
-  return {
-    staged: pending.size > 0,
-    pendingBuckets: pending.size,
-    regressionDetected,
-    forceImmediate,
   };
 }

@@ -1,7 +1,7 @@
 {
   "name": "agy-family",
   "version": "0.7.24",
-  "description": "Zero-privacy-leak transparent usage dashboard, /family slash command, and fair-use budget guardrail for Google One / Antigravity family groups.",
+  "description": "Self-hosted Antigravity family usage dashboard with AGY account checks and hook-driven quota reporting.",
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -24,12 +24,12 @@
   "author": "xy-tuoren",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xy-tuoren/agy-family.git"
+    "url": "git+https://github.com/misuqian/agy-family.git"
   },
   "bugs": {
-    "url": "https://github.com/xy-tuoren/agy-family/issues"
+    "url": "https://github.com/misuqian/agy-family/issues"
   },
-  "homepage": "https://github.com/xy-tuoren/agy-family#readme",
+  "homepage": "https://github.com/misuqian/agy-family#readme",
   "keywords": [
     "antigravity",
     "google-one",

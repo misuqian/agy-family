@@ -1,6 +1,6 @@
 // Member status probe (/api/member/status) and usage/quota sync ingestion (/api/sync).
 
-import { isHostedUsageSource, normalizeUsageSource } from '../../../core/src/usage-sources.mjs';
+import { normalizeUsageSource } from '../../../core/src/usage-sources.mjs';
 
 import { MAX_BUCKET_AGE_MS, MAX_BUCKETS_PER_SYNC } from '../../../core/src/buckets.mjs';
 import { estimateUsageUsd, isKnownModelRate, lookupQuotaMultiplier } from '../../../core/src/pricing.mjs';
@@ -236,23 +236,17 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     const expectedEmailHash = member.expected_email_hash
       ? String(member.expected_email_hash).trim().toLowerCase()
       : null;
-    const accountStatus = !expectedEmailHash
-      ? 'unbound'
-      : reportedEmailHash
-        ? reportedEmailHash === expectedEmailHash
-          ? 'verified'
-          : 'mismatch'
-        : reportedAccountStatus === 'mismatch'
-          ? 'mismatch'
-          : 'unknown';
-    const effectiveRawBuckets = accountStatus === 'mismatch' ? [] : buckets;
-    // A recently bound member may still have a stale unbound client configuration,
-    // or a client may send hosted buckets without verified bound-account status.
-    const unverifiedHostedTotals = Boolean(
-      expectedEmailHash &&
-      (reportedAccountStatus === 'unbound' ||
-        (accountStatus !== 'verified' && buckets.some((b) => isHostedUsageSource(b?.source)))),
-    );
+    if (!expectedEmailHash) {
+      return jsonRes({ code: 'ACCOUNT_BINDING_REQUIRED', error: '请管理员绑定 AGY 登录邮箱后重新加入。' }, 409);
+    }
+    const accountStatus = reportedAccountStatus === 'mismatch' || (reportedEmailHash && reportedEmailHash !== expectedEmailHash)
+      ? 'mismatch'
+      : reportedEmailHash === expectedEmailHash && (!reportedAccountStatus || reportedAccountStatus === 'verified')
+        ? 'verified'
+        : 'unknown';
+    // A paused device may announce its state but cannot advance usage, quota or audit baselines.
+    const verified = accountStatus === 'verified';
+    const effectiveRawBuckets = verified ? buckets : [];
 
     const settings = await loadSettings(db, envDefaults);
 
@@ -328,6 +322,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     const memberFloorHour = memberUsageSince !== null ? Math.floor(memberUsageSince / 3_600_000) * 3_600_000 : null;
     const familyStartAt = Number(settings.familyStartAt) > 0 ? Math.floor(Number(settings.familyStartAt)) : null;
     const familyFloorHour = familyStartAt !== null ? Math.floor(familyStartAt / 3_600_000) * 3_600_000 : null;
+    const clientStart = Number(body.account?.familyStartAt) || 0;
     const skippedBeforeUsageSinceIndexes = [];
     const normalizedBuckets = [];
     const unknownModelsSeen = new Set();
@@ -343,13 +338,18 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       if (!b || typeof b !== 'object') continue;
       const hourMs = Math.floor(Number(b.hourMs));
       if (!Number.isFinite(hourMs) || hourMs < minAllowedTs || hourMs > maxAllowedTs) continue;
-      const normalizedHour = Math.floor(hourMs / 3_600_000) * 3_600_000;
-      if ((familyFloorHour !== null && normalizedHour < familyFloorHour) || (memberFloorHour !== null && normalizedHour < memberFloorHour)) {
+      const hour = Math.floor(hourMs / 3_600_000) * 3_600_000;
+      if ((familyFloorHour !== null && hour < familyFloorHour) || (memberFloorHour !== null && hour < memberFloorHour)) {
         skippedBeforeUsageSinceIndexes.push(index);
         continue;
       }
+      // A cutoff can change between fetching the binding and posting this batch.
+      // Never attach an hour calculated for a different cutoff to the active window.
+      const normalizedHour = Math.max(hour, familyStartAt || 0);
+      if (Math.max(hour, clientStart) !== normalizedHour) {
+        return jsonRes({ code: 'FAMILY_START_CHANGED', error: '家庭组统计起始时间已调整，请重新同步。' }, 409);
+      }
       const source = normalizeUsageSource(b.source);
-      if (expectedEmailHash && (accountStatus !== 'verified' || reportedAccountStatus === 'unbound') && isHostedUsageSource(source)) continue;
       let model = normalizeModelName(b.model).replace(/[\x00-\x1f\x7f]/g, '').trim() || 'Unknown';
       if (!isKnownModelRate(model, rateCheckOpts)) {
         if (unknownModelsSeen.size >= MAX_UNKNOWN_MODELS_PER_SYNC && !unknownModelsSeen.has(model)) {
@@ -403,9 +403,9 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     const clientPlatform = normalizeClientPlatform(body.client?.platform);
     const syncIp = extractClientIp(request);
     const syncGeo = extractClientGeo(request);
-    const normSubQuota = normalizeSubscriptionQuotaPayload(body.subscriptionQuota, now);
-    const needOdoRead = Boolean(!unverifiedHostedTotals && accountStatus !== 'mismatch' && body.odometer && typeof body.odometer === 'object');
-    const nativeChunk = Boolean(!unverifiedHostedTotals && accountStatus !== 'mismatch' && !body.odometer &&
+    const normSubQuota = verified ? normalizeSubscriptionQuotaPayload(body.subscriptionQuota, now) : null;
+    const needOdoRead = Boolean(verified && body.odometer && typeof body.odometer === 'object');
+    const nativeChunk = Boolean(verified && !body.odometer &&
       body.incompleteSync === true && buckets.length === MAX_BUCKETS_PER_SYNC && body.nativeForks?.scan);
 
     // Batch all pre-write sync reads (device ceiling, previous version state, existing buckets,
@@ -614,7 +614,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         isOrcaExclusionUpgradeCandidate = true;
       }
     }
-    const isOrcaExclusionUpgrade = Boolean(isOrcaExclusionUpgradeCandidate && needOdoRead && accountStatus !== 'mismatch');
+    const isOrcaExclusionUpgrade = Boolean(isOrcaExclusionUpgradeCandidate && needOdoRead);
     const nativeUpgrade = (needOdoRead || nativeChunk) && nativeForkUpgrade({
       body, previous: prevOdo, accountStatus, chunk: nativeChunk,
       // A client may have reached 0.7.15 before its board was upgraded.
@@ -652,7 +652,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           addedSteps += deltaSteps;
           addedTokens += deltaTok;
           addedUsd += deltaUsd;
-          if (nb.normalizedHour > maxIncreasedBucketHour) maxIncreasedBucketHour = nb.normalizedHour;
+          maxIncreasedBucketHour = Math.max(maxIncreasedBucketHour, Math.floor(nb.normalizedHour / 3_600_000) * 3_600_000);
           const bpk = classifyQuotaPoolForModel(normalizeModelName(nb.model));
           if (bpk) bypassIncreasedPools.add(bpk);
           else bypassHasUnclassified = true;
@@ -751,10 +751,18 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           'SELECT 1 FROM usage_buckets WHERE member_id = ? AND device_id = ? AND native_forks_fixed = 1 LIMIT 1',
           [member.id, deviceId],
         ));
-      const shouldRebaselineOdometer = Boolean(
+      const resetOdometer = Boolean(
         prevOdo && ((isHostedDedupUpgrade && dbFiles >= prevLastDb) || isOrcaExclusionUpgrade || resetNativeOdometer),
       );
 
+      const sessEval = evaluateSessionWatermarks({
+        prevJson: resetOdometer ? null : prevOdo?.session_watermarks_json || null,
+        incomingSessions: body.sessionWatermarks,
+        familyStartAt: accountStatus === 'verified' && body.account?.source === 'agy-login-status'
+          ? familyStartAt || 0 : null,
+        now,
+      });
+      const shouldRebaselineOdometer = resetOdometer || (prevOdo && sessEval.scopeChanged);
       if (prevOdo && !shouldRebaselineOdometer) {
         const dbDrop = maxDb - dbFiles;
         const stepDrop = maxSteps - allTimeSteps;
@@ -787,11 +795,6 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         }
       }
 
-      const sessEval = evaluateSessionWatermarks({
-        prevJson: shouldRebaselineOdometer ? null : prevOdo?.session_watermarks_json || null,
-        incomingSessions: body.sessionWatermarks,
-        now,
-      });
       if (!shouldRebaselineOdometer && !odometerShrinkSummary && (sessEval.vanishedCount > 0 || sessEval.shrunkenCount > 0)) {
         const recentSess = await db.get(
           `SELECT id FROM integrity_events WHERE member_id = ? AND device_id = ? AND kind = 'session.wipe' AND detected_at >= ? LIMIT 1`,
@@ -832,7 +835,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       );
       if (!isNoOpHeartbeatOdometer) {
         writeStmts.push({
-          sql: resetNativeOdometer ? REBASELINE_NATIVE_ODOMETER_SQL : isOrcaExclusionUpgrade && prevOdo
+          sql: resetNativeOdometer ? REBASELINE_NATIVE_ODOMETER_SQL : (isOrcaExclusionUpgrade || sessEval.scopeChanged) && prevOdo
             ? REBASELINE_ODOMETER_FULL_SQL
             : shouldRebaselineOdometer
               ? REBASELINE_ODOMETER_SQL
@@ -948,7 +951,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
 
     // Detect client payload tamper signatures (zero-token billed steps / implausibly shrunken tokens-per-step)
     let payloadAnomalySummary = '';
-    if (accountStatus !== 'mismatch' && normalizedBuckets.length > 0) {
+    if (verified && normalizedBuckets.length > 0) {
       let batchSteps = 0;
       let batchTokens = 0;
       let zeroTokenHighStepBucket = null;
@@ -1001,12 +1004,12 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       isClientVersionDowngrade ||
       isNonSemverOverwrite ||
       (isHostedDedupUpgrade && body.incompleteSync === true) ||
-      (isOrcaExclusionUpgradeCandidate && (!needOdoRead || accountStatus === 'mismatch'));
+      (isOrcaExclusionUpgradeCandidate && !needOdoRead);
     const deviceVersionToStore = deferDeviceVersionStore ? '' : clientVersion;
 
     writeStmts.push({
-      sql: 'UPDATE members SET last_seen_at = ?, last_client_kind = ?, last_client_version = ?, last_email_hash = COALESCE(?, last_email_hash), last_account_status = ? WHERE id = ?',
-      params: [now, clientKind, clientVersion, reportedEmailHash, accountStatus, member.id],
+      sql: 'UPDATE members SET last_seen_at = ?, last_client_kind = ?, last_client_version = ?, last_email_hash = ?, last_account_status = ? WHERE id = ?',
+      params: [now, clientKind, clientVersion, verified ? expectedEmailHash : null, accountStatus, member.id],
     });
     writeStmts.push({
       sql: UPSERT_MEMBER_DEVICE_SQL,
@@ -1034,7 +1037,9 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       rollbackFindings.length > 0 && isMaterialRollback && !allRollbacksPastHour ? rollbackFindings.length : 0;
 
     const accepted = normalizedBuckets.length + skippedBeforeUsageSinceIndexes.length;
-    const usageThroughAt = unverifiedHostedTotals || nativeUpgrade?.resend
+    // A complete empty scan on a known non-family account can acknowledge
+    // coverage without adding usage. Unknown accounts cannot certify coverage.
+    const usageThroughAt = accountStatus === 'unknown' || nativeUpgrade?.resend
       ? null
       : acceptedCoverage(body, { accountStatus, count: accepted, blocked: blockingRollbackCount, now });
     if (usageThroughAt !== null) {
@@ -1049,37 +1054,25 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       // Never allow member sync payloads to spoof `source: "manual"` and bypass observedAt monotonic guards.
       const measured = normSubQuota.source !== 'manual' && normSubQuota.source !== 'sync';
       normSubQuota.source = 'sync';
-      const isMismatch = accountStatus === 'mismatch';
-      const isExplicitMaster = Boolean(body.subscriptionQuota?.isMasterExplicit);
       const incomingQuotaHash = String(body.subscriptionQuota?.emailHash || '').trim().toLowerCase();
-      const validIncomingHash = /^[a-f0-9]{64}$/.test(incomingQuotaHash) ? incomingQuotaHash : '';
-      const boundHash = String(member.expected_email_hash || '').trim().toLowerCase();
-      const quotaVerifiedForBound = Boolean(
-        boundHash && (validIncomingHash ? validIncomingHash === boundHash
-          : !measured && !incomingQuotaHash && accountStatus === 'verified'),
-      );
-      // Legacy boards without an email binding authenticate their manager by
-      // the manager's membership token. A bound account always requires a match.
-      normSubQuota.verified = quotaVerifiedForBound || (!boundHash && member.role === 'manager' && !isMismatch);
-      const canWriteMemberQuota = boundHash ? quotaVerifiedForBound : !isMismatch;
-      const canWriteMasterQuota = boundHash ? quotaVerifiedForBound : (!isMismatch || isExplicitMaster);
+      const quotaVerifiedForBound = incomingQuotaHash === expectedEmailHash || (!measured && !incomingQuotaHash);
+      normSubQuota.verified = quotaVerifiedForBound;
       const safeLabel = normSubQuota.accountLabel || member.email_hint || member.name || '';
-      const memberRowSource = boundHash ? 'sync-verified' : member.role === 'manager' ? 'sync' : 'sync-unbound';
       const subRowsByScope = new Map((preReadByKey.subQuotas || []).map((r) => [r.scope, r]));
-      if (canWriteMemberQuota) {
-        const memberNorm = { ...normSubQuota, accountLabel: safeLabel, source: memberRowSource };
+      if (quotaVerifiedForBound) {
+        const memberNorm = { ...normSubQuota, accountLabel: safeLabel, source: 'sync-verified' };
         const memberScope = `member:${member.id}`;
         if (!isSubscriptionQuotaRowNoOp(subRowsByScope.get(memberScope), memberScope, member.id, memberNorm)) {
           writeStmts.push({
             sql: UPSERT_SUBSCRIPTION_QUOTA_SQL,
             params: buildSubscriptionQuotaParams(memberScope, member.id, memberNorm, now),
           });
-          if (member.role === 'member' && quotaVerifiedForBound) {
+          if (member.role === 'member') {
             masterQuotaUpdated = true;
           }
         }
       }
-      if (member.role === 'manager' && canWriteMasterQuota) {
+      if (member.role === 'manager' && quotaVerifiedForBound) {
         const masterNorm = { ...normSubQuota, accountLabel: safeLabel, source: 'sync' };
         if (!isSubscriptionQuotaRowNoOp(subRowsByScope.get('master'), 'master', member.id, masterNorm)) {
           writeStmts.push({
@@ -1094,7 +1087,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     // Detect locked member bypassing local client lock check (3-min grace after lock activation)
     let lockBypassSummary = '';
     if (
-      accountStatus !== 'mismatch' &&
+      verified &&
       addedSteps >= 1 &&
       (addedUsd >= 0.05 || addedTokens >= 2000)
     ) {
@@ -1190,7 +1183,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
 
     // Always invalidate overlapping peer solo-rate samples when another member backfills
     // pool usage — even if this sync also refreshed subscriptionQuota (#P1-6).
-    if (accountStatus !== 'mismatch' && increasedPools.size > 0) {
+    if (verified && increasedPools.size > 0) {
       await invalidateOverlappingSoloSamples(db, {
         memberId: member.id,
         prevLastSeenAt: prevMemberLastSeenAt,
@@ -1467,8 +1460,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
       version &&
       observation &&
       finalBatch &&
-      !unverifiedHostedTotals &&
-      accountStatus !== 'mismatch' &&
+      verified &&
       !blockingRollbackCount &&
       accepted === buckets.length
     ) {

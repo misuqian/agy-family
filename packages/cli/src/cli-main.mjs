@@ -10,7 +10,6 @@ import {
   AGY_FAMILY_VERSION,
   buildSyncPayload,
   claimAutoSyncSlot,
-  detectLocalActiveAccountHash,
   extractLocalSubscriptionQuota,
   fetchBoardSummary,
   formatMasterBindingLabel,
@@ -41,26 +40,23 @@ import {
   upsertMasterConfig,
   withQuotaCacheLock,
 } from '../../core/src/index.mjs';
-import { quotaRefreshHint, requestQuota } from './quota-refresh.mjs';
-import { accountAt, checkActiveAccount, readAccountWindows, readAgyLoginStatus } from '../../core/src/account-windows.mjs';
+import { requestQuota } from './quota-refresh.mjs';
+import { accountAt, checkActiveAccount, readAccountWindows } from '../../core/src/account-windows.mjs';
+import { REPOSITORY_URL } from '../../core/src/invite.mjs';
 import { QUOTA_STALE_MS, QUOTA_WINDOWS } from '../../core/src/quota-windows.mjs';
 import { openUrlInSystemBrowser } from './browser.mjs';
 import {
   clearLastSyncError,
-  drainPendingSync,
   hasHttpProxyEnv,
   recordLastSyncError,
   supportsNodeUseEnvProxy,
-  wakePendingSync,
   withClientConfigLock,
   withClientSyncLock,
-  withNodeEnvProxy,
 } from './pending-sync.mjs';
 import { formatDoctorReport, resolveActiveSyncError, runFamilyDoctor } from './doctor.mjs';
 import { formatPendingWindow } from '../../core/src/quota-display.mjs';
 import {
   assertCurrentClient,
-  cancelAllPendingSyncs,
   clientConfigDir as configBaseDir,
   expiredUsageNotice,
   findMatchingMemberships,
@@ -77,14 +73,12 @@ import {
   removeClientMembership,
   resolveMembershipForAccount,
   resolveMembershipStateDir,
-  stageLocalTurnSnapshot,
   updateMembershipRecord,
   writeClientMemberships,
   writeJsonAtomic,
   writeLockStateFromSyncResult,
 } from './client-state.mjs';
 import { formatCliVersionNotice, isVersionBlockedError, recordVersionBlockResult } from './version-notice.mjs';
-import { runStopHookLocal } from './hook-runtime.mjs';
 import { installSafeAgyHooks, readHookStatus, runHookEvent, uninstallSafeAgyHooks } from './hook.mjs';
 
 import {
@@ -137,7 +131,7 @@ function syncedHashesPath(home = homedir(), cfg = null) {
 function readLocalActiveEmailHint({ home = homedir() } = {}) {
   const state = readAccountWindows({ home });
   const current = accountAt(Date.now(), state);
-  if (!current?.emailHash) return null;
+  if (current?.status !== 'observed' || !current.emailHash) return null;
   return { emailHash: current.emailHash, maskedEmail: current.maskedEmail || '', source: current.source || 'agy-login-status' };
 }
 
@@ -161,19 +155,8 @@ async function resolveDefaultJoinedMembership({ home = homedir(), selector = '' 
   if (memberships.length === 1) {
     return { state, membership: memberships[0], matched: true };
   }
-  const localAcct = readLocalActiveEmailHint({ home });
-  let activeHash = localAcct?.emailHash || '';
-  let activeBySource = null;
-  if (!activeHash) {
-    try {
-      const detected = await detectLocalActiveAccountHash({ home, clientKind: 'cli' });
-      activeHash = detected?.emailHash || '';
-      activeBySource = detected?.bySource || null;
-    } catch {
-      activeHash = '';
-    }
-  }
-  const res = resolveMembershipForAccount(memberships, { activeHash, activeBySource, surface: 'cli' });
+  const activeHash = readLocalActiveEmailHint({ home })?.emailHash || '';
+  const res = resolveMembershipForAccount(memberships, { activeHash, surface: 'cli' });
   if (res.membership) return { state, membership: res.membership, matched: res.matched };
   const fallback = memberships.find((m) => m.id === activeId) || memberships[0];
   return { state, membership: fallback, matched: false };
@@ -339,7 +322,7 @@ Join a Family Group (Member — supports multiple bound family groups on one dev
                                                 View your quota progress and family leaderboard
   agy-family audit [group]                      Inspect the exact last transmitted JSON payload
   agy-family pricing [sync]                     View or sync 3-tier model pricing cache (models.dev / litellm)
-  agy-family update [--server]                  Upgrade agy-family CLI to latest (--server also upgrades cloud board)
+  agy-family update [--server]                  Update CLI from misuqian/agy-family (--server also upgrades cloud board)
   agy-family leave [group|--all]                Disconnect one or all joined family groups and delete local invite token(s)
   agy-family uninstall                          Remove local agy-family state and credentials
 
@@ -353,7 +336,7 @@ Host Your Own Board (Family Manager — supports multiple family groups):
   agy-family master sync [--group <group>|--all] [--refresh|--no-probe]
                                                 Refresh active bound board's quota (or explicit --group / --all); --no-probe sends cache only
   agy-family master [status|set|unlink]         Inspect sources, set percentages manually or remove a board's binding
-  agy-family invite <name> [--group <group>] [--email <gmail>] [--quota <pct>] [--quota-gemini <pct>] [--quota-claude <pct>] [--since <now|ISO|YYYY-MM-DD|none>] [--role member|manager]
+  agy-family invite <name> --email <gmail> [--group <group>] [--quota <pct>] [--quota-gemini <pct>] [--quota-claude <pct>] [--since <now|ISO|YYYY-MM-DD|none>] [--role member|manager]
                                                 Create a member and print their ready-to-paste one-line join command
   agy-family serve [--port 8787] [--db path] [--admin-key <key>] [--title "..."]
                                                 Start a self-hosted Node.js + SQLite board server locally or on a VPS
@@ -590,6 +573,10 @@ async function runMasterQuotaSync({
     if (!quiet) console.warn('! Master account is unknown. Run "agy-family master bind --email <address>".');
     return null;
   }
+  if (readLocalActiveEmailHint({ home })?.emailHash !== mCfg.emailHash) {
+    if (!quiet) console.warn('主号与最近核验的 AGY 登录账号不匹配。切到主号后运行 agy-family account check。');
+    return null;
+  }
   const verifyStillValid = () => {
     const liveReg = readHostsRegistry({ home });
     const liveHost = liveReg.hosts.find((h) => sameBoardUrl(h.url, targetUrl)) || null;
@@ -613,7 +600,7 @@ async function runMasterQuotaSync({
   const live = !noProbe && (refresh || Boolean(id));
   let probe;
   if (!noProbe && (live || automatic)) {
-    probe = await requestQuota({ home, expectedEmailHash: mCfg.emailHash, automatic: !live, requests, quiet });
+    probe = await requestQuota({ home, expectedEmailHash: mCfg.emailHash, automatic: !live, explicit: live, requests, quiet });
     if (live && !probe.captured) {
       const still = verifyStillValid();
       if (still.hostStillValid && still.bindingStillValid) {
@@ -632,7 +619,8 @@ async function runMasterQuotaSync({
     return state;
   });
   const { liveReg, liveHost, hostStillValid, bindingStillValid } = postCheck;
-  const quota = extractLocalSubscriptionQuota({ home, masterConfig: mCfg });
+  const quota = readLocalActiveEmailHint({ home })?.emailHash === mCfg.emailHash
+    ? extractLocalSubscriptionQuota({ home, masterConfig: mCfg }) : null;
   if (!quota || quota.emailHash !== mCfg.emailHash || !hostStillValid || !bindingStillValid) {
     if (live && hostStillValid) await report({ action: 'finish', id, reason: 'account-changed' });
     if (!quiet) {
@@ -727,17 +715,20 @@ async function uploadUsage({
     const slot = claimAutoSyncSlot({
       home,
       stateDir,
-      alreadyClaimed: process.env.AGY_FAMILY_SYNC_CLAIMED === '1',
+      // Stop has already applied the five-minute / one-percent boundary.
+      alreadyClaimed: process.env.AGY_FAMILY_HOOK_CHILD === '1',
     });
     if (!slot.claimed) return null;
   }
   const deviceId = getOrCreateSharedDeviceId({ home, fallbackId: cfg.deviceId || '', persist: !dryRun });
   if (!dryRun && cfg.url && cfg.token) await maybeRefreshSyncBinding(cfg, home, deviceId);
-  const accountObservation = dryRun ? null : await checkActiveAccount({ home, automatic: true });
+  const accountObservation = dryRun ? { state: readAccountWindows({ home }) } : await checkActiveAccount({ home, automatic: true });
   let probe;
   if (!dryRun && !noProbe && cfg.url && cfg.token) {
     const key = normalizeSha256Hex(cfg.expectedEmailHash);
-    if (forceQuota) probe = await requestQuota({ home, expectedEmailHash: key, automatic: false, explicit: true, requests, quiet });
+    if (forceQuota && key && accountObservation.current?.status === 'observed' && accountObservation.current.emailHash === key) {
+      probe = await requestQuota({ home, expectedEmailHash: key, automatic: false, explicit: true, requests, quiet });
+    }
   }
 
   const cache = readJsonSafe(scanCachePath(home, cfg));
@@ -767,7 +758,7 @@ async function uploadUsage({
     stateDir,
     refreshPersonalQuota: false,
     persistCache: !dryRun,
-    accountWindows: accountObservation?.state || null,
+    accountWindows: accountObservation.state,
     familyStartAt: cfg.familyStartAt || 0,
   });
 
@@ -874,9 +865,13 @@ async function uploadUsage({
     });
     if (res.pausedByAccountMismatch || m.accountStatus === 'mismatch') {
       console.log(
-        `${logPrefix}⏸ Paused sync as "${m.name || cfg.memberName || 'member'}": active Google account does not match your bound family email (non-family usage excluded).`,
+        `${logPrefix}⏸ Paused sync as "${m.name || cfg.memberName || 'member'}": active AGY account does not match your bound family email (non-family usage excluded).`,
       );
       if (verNotice) console.warn(`${logPrefix}${verNotice}`);
+      return res;
+    }
+    if (m.accountStatus === 'unknown') {
+      console.log(logPrefix + 'AGY 账号未核验，暂停计入家庭组用量。登录后运行 agy-family account check。');
       return res;
     }
     const acctNote = m.accountStatus === 'verified' ? ' [✓ family account]' : '';
@@ -1120,9 +1115,10 @@ async function bindMasterAccountLocally({
     // and again before commit. An HTTP request already emitted on the wire cannot be recalled.
     console.log('ℹ Verifying binding change against target board before updating local bindings...');
     const probe = probeLive
-      ? await requestQuota({ home, expectedEmailHash: resolvedHash, automatic: false, quiet: false })
+      ? await requestQuota({ home, expectedEmailHash: resolvedHash, automatic: false, explicit: true, quiet: false })
       : null;
-    const quota = extractLocalSubscriptionQuota({ home, masterConfig: plan.entry });
+    const quota = readLocalActiveEmailHint({ home })?.emailHash === resolvedHash
+      ? extractLocalSubscriptionQuota({ home, masterConfig: plan.entry }) : null;
     const cleanupLateCache = () => {
       if (!probe?.captured) return;
       try {
@@ -1328,7 +1324,13 @@ async function main() {
     const observed = await forceAccountStatus();
     const state = readAccountWindows();
     const current = accountAt(Date.now(), state);
-    console.log(`账号检查：${observed.status || 'unknown'}${observed.maskedEmail ? ` · ${observed.maskedEmail}` : ''}`);
+    const groups = readClientMemberships().memberships.filter(m => m.url && m.token);
+    const matched = groups.some(m => m.expectedEmailHash === observed.emailHash);
+    const status = !observed.emailHash
+      ? (observed.status === 'signed-out' ? 'AGY 未登录' : '未核验，请确认 AGY 登录状态')
+      : !groups.length ? 'AGY 已登录，尚未加入家庭组'
+        : matched ? 'AGY 登录账号匹配家庭组' : 'AGY 登录账号与家庭组不匹配，暂停计入用量';
+    console.log('账号检查：' + status + (observed.maskedEmail ? ' · ' + observed.maskedEmail : ''));
     console.log(`当前区间：${current ? `${new Date(current.from).toISOString()} 至今` : '未知'}`);
     console.log(`本地日志：${state.windows.length} 个连续账号区间，${state.checks.length} 次检查`);
     return;
@@ -1372,7 +1374,7 @@ async function main() {
       console.log(
         enabled
           ? '✓ Enabled trustHostedSources: unverified Orca/T3/ACP stores will be included under bound-account mode.\n  ⚠ Note: Orca does not record per-step account ownership — keep this enabled only if Orca on this device is used exclusively with your family account.'
-          : '✓ Disabled trustHostedSources: Orca is excluded by default (any queued Orca retries are cleared on next sync) and only token-verified T3/ACP stores are included under bound-account mode.',
+          : '✓ Disabled trustHostedSources: Orca, T3 and ACP stores are excluded for bound accounts.',
       );
       return;
     }
@@ -2152,6 +2154,7 @@ async function main() {
       process.exit(1);
     }
     if (res.remaining.length === 0) {
+      rmSync(join(configBaseDir(), 'hook-report-state.json'), { force: true });
       console.log('✓ Disconnected from family group and removed local invite token.');
       try {
         const hooks = uninstallSafeAgyHooks({ home: homedir() });
@@ -2176,13 +2179,15 @@ async function main() {
       }
     };
     try {
-      cancelAllPendingSyncs();
-    } catch {}
-    try {
       removeMasterConfig({ all: true });
     } catch {}
     const cfgDir = configBaseDir();
     const hadHosts = existsSync(hostConfigPath()) || existsSync(hostsRegistryPath());
+    try {
+      uninstallSafeAgyHooks({ home: homedir() });
+    } catch (err) {
+      console.warn('! Hook removal failed: ' + err.message + '. Run "agy-family hook uninstall" to retry.');
+    }
 
     // 1. Delete sensitive credentials FIRST (including per-membership tokens) before touching SQLite lock DBs.
     safeRm(join(cfgDir, 'client.json'));
@@ -2217,6 +2222,13 @@ async function main() {
       'last-result.json',
       'last-payload.json',
       'last-reminder.json',
+      'local-stats.json',
+      'local-reminder.json',
+      'last-sync-error.json',
+      'account-windows.json',
+      'account-windows.lock.db',
+      'hook-report-state.json',
+      'hook-report.lock.db',
       'lock-state.json',
       'last-version-reminder.json',
       'version-reminder.json',
@@ -2269,7 +2281,8 @@ async function main() {
 
     if (existsSync(join(dirname(THIS_CLI_PATH), '..', '..', '..', '.git'))) {
       writeUpdateResult({ ok: false, reason: 'git-checkout' });
-      console.error('Local git checkout detected; skipping npm global update.');
+      console.error('请在本地源码目录更新：git pull --ff-only && npm install -g .');
+      if (alsoDeploy) console.error('更新后运行 agy-family deploy。');
       process.exitCode = 2;
       return;
     }
@@ -2305,6 +2318,7 @@ async function main() {
       return;
     }
 
+    const archive = REPOSITORY_URL + '/archive/refs/heads/main.tar.gz';
     const npmEnv = {
       ...process.env,
       PATH: `${dirname(process.execPath)}${isWin ? ';' : ':'}${process.env.PATH || ''}`,
@@ -2326,14 +2340,14 @@ async function main() {
 
     try {
       console.log(`Updating agy-family (current v${CLI_VERSION}) via npm...`);
-      const installRes = runNpm(['install', '-g', 'agy-family@latest'], { stdio: 'inherit' });
+      const installRes = runNpm(['install', '-g', archive], { stdio: 'inherit' });
       if (installRes.status !== 0) {
         writeUpdateResult({
           ok: false,
           exitCode: installRes.status ?? 1,
           ...(installRes.error?.message ? { error: String(installRes.error.message) } : {}),
         });
-        console.error('✗ Failed to upgrade agy-family via npm. Try running manually:\n  npm i -g agy-family@latest');
+        console.error('✗ Failed to upgrade from ' + REPOSITORY_URL + '. In a local checkout run npm install -g .');
         process.exitCode = installRes.status || 1;
         return;
       }
@@ -2629,7 +2643,7 @@ async function main() {
     }
     const memberName = pos.join(' ').trim();
     if (!memberName) {
-      console.error('Usage: agy-family invite <name> [--group <group>] [--email <gmail>] [--quota <pct>] [--quota-gemini <pct>] [--quota-claude <pct>] [--since <now|ISO|YYYY-MM-DD|none>] [--role member|manager]');
+      console.error('Usage: agy-family invite <name> --email <gmail> [--group <group>] [--quota <pct>] [--quota-gemini <pct>] [--quota-claude <pct>] [--since <now|ISO|YYYY-MM-DD|none>] [--role member|manager]');
       process.exit(1);
     }
     const groupSelector = readFlag(args, '--group') || readFlag(args, '--host');

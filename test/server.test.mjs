@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import test from 'node:test';
 import vm from 'node:vm';
+import { hashEmailSha256 } from '../packages/core/src/account.mjs';
 import { safeVersion } from '../packages/core/src/version-recovery.mjs';
 import { sha256Hex } from '../packages/server-core/src/crypto.mjs';
 import { checkOfflineMembersAndAlert, createApp, evaluateQuotaProgress, resolveFamilyQuotas } from '../packages/server-core/src/index.mjs';
@@ -9,12 +10,16 @@ import { ensureSchema } from '../packages/server-core/src/schema.mjs';
 import { maybeAlertMemberQuotaThresholds } from '../packages/server-core/src/quota-alerts.mjs';
 import { evaluateMemberLockState, resolveFamilyPoolQuotas } from '../packages/server-core/src/stats.mjs';
 import { assessQuotaWindows } from '../packages/server-core/src/usage-coverage.mjs';
-import { renderDashboardHtml } from '../packages/server-core/src/ui.mjs';
+import { dashboardAssetId, renderDashboardHtml } from '../packages/server-core/src/ui.mjs';
 import { renderVersionReports } from '../packages/server-core/src/ui/version-recovery.mjs';
 import { deviceVersionReports } from '../packages/server-core/src/version-reports.mjs';
 import { dispatchWebhook, validateWebhookUrl } from '../packages/server-core/src/webhooks.mjs';
 import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 import { startNodeServer } from '../packages/server-node/src/server.mjs';
+
+function fixtureAccount(invitation) {
+  return { status: 'verified', source: 'agy-login-status', emailHash: hashEmailSha256(invitation.member.emailAddress) };
+}
 
 test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device sync, caps, webhooks, reconciliation, and privacy', async () => {
   const db = createSqliteAdapter(':memory:');
@@ -67,7 +72,7 @@ test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device syn
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Alice', color: '#38bdf8', dailyCapUsd: 5, usageSince: null },
+      body: { name: 'Alice', email: 'alice@example.org', color: '#38bdf8', dailyCapUsd: 5, usageSince: null },
     })
   ).json();
   assert.ok(aliceCreate.token.startsWith('agf_'));
@@ -77,13 +82,14 @@ test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device syn
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Bob', color: '#a78bfa', usageSince: null },
+      body: { name: 'Bob', email: 'bob@example.org', color: '#a78bfa', usageSince: null },
     })
   ).json();
 
   // 4. Alice syncs from Device A (with spoofed low estUsd=0.001 -> server MUST recompute trusted estUsd!)
   // Gemini 4 Neon: 1M input ($3) + 100k output ($1.5) = $4.50 -> 90% of $5 daily cap -> WARN!
   const syncBodyA = {
+    account: fixtureAccount(aliceCreate),
     deviceId: 'dev_work_mac_01',
     client: { kind: 'extension', version: '0.1.0' },
     buckets: [
@@ -131,6 +137,7 @@ test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device syn
       method: 'POST',
       headers: { Authorization: `Bearer ${aliceCreate.token}` },
       body: {
+        account: fixtureAccount(aliceCreate),
         deviceId: 'dev_home_cli_02',
         client: { kind: 'cli', version: '0.1.0' },
         buckets: [
@@ -171,7 +178,7 @@ test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device syn
   const oldTokRes = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${aliceCreate.token}` },
-    body: { deviceId: 'dev_work_mac_01', buckets: [] },
+    body: { account: fixtureAccount(aliceCreate), deviceId: 'dev_work_mac_01', buckets: [] },
   });
   assert.equal(oldTokRes.status, 401);
 
@@ -239,6 +246,7 @@ test('end-to-end family board lifecycle: admin CRUD, idempotent multi-device syn
       method: 'POST',
       headers: { Authorization: `Bearer ${bobCreate.token}` },
       body: {
+        account: fixtureAccount(bobCreate),
         deviceId: 'bob_dev_1',
         buckets: [
           {
@@ -327,9 +335,9 @@ test('anti-tamper guardrails: high-water lock blocks rollbacks, odometer detects
     },
   });
 
-  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', usageSince: null } })).json();
-  const ghost = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'GhostBob', usageSince: null } })).json();
-  const offlineGuy = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'OfflineEve', usageSince: null } })).json();
+  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', email: 'alice@example.org', usageSince: null } })).json();
+  const ghost = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'GhostBob', email: 'ghostbob@example.org', usageSince: null } })).json();
+  const offlineGuy = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'OfflineEve', email: 'offlineeve@example.org', usageSince: null } })).json();
 
   const hourMs = Date.UTC(2026, 10, 29, 9, 0, 0);
 
@@ -339,6 +347,7 @@ test('anti-tamper guardrails: high-water lock blocks rollbacks, odometer detects
       method: 'POST',
       headers: { Authorization: `Bearer ${alice.token}` },
       body: {
+        account: fixtureAccount(alice),
         deviceId: 'dev_alice_1',
         odometer: { dbFiles: 15, allTimeSteps: 100, allTimeTokens: 1_500_000 },
         buckets: [
@@ -356,6 +365,7 @@ test('anti-tamper guardrails: high-water lock blocks rollbacks, odometer detects
       method: 'POST',
       headers: { Authorization: `Bearer ${alice.token}` },
       body: {
+        account: fixtureAccount(alice),
         deviceId: 'dev_alice_1',
         odometer: { dbFiles: 3, allTimeSteps: 10, allTimeTokens: 120_000 },
         buckets: [
@@ -387,7 +397,7 @@ test('anti-tamper guardrails: high-water lock blocks rollbacks, odometer detects
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${ghost.token}` },
-    body: { deviceId: 'dev_ghost_1', buckets: [] },
+    body: { account: fixtureAccount(ghost), deviceId: 'dev_ghost_1', buckets: [] },
   });
   const credDrop = await (
     await req('/api/admin/credits', {
@@ -493,7 +503,7 @@ test('security hardening: CSP/Referrer headers, strict admin CORS, brute-force 4
 
   // 5. CSV formula injection neutralization for member names starting with =, +, -, @
   const formulaMember = await (
-    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: '=SUM(A1:A2)' } })
+    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: '=SUM(A1:A2)', email: 'suma1a2@example.org' } })
   ).json();
   const csvRes = await req('/api/board/export.csv?period=today');
   const csvText = await csvRes.text();
@@ -504,14 +514,14 @@ test('security hardening: CSP/Referrer headers, strict admin CORS, brute-force 4
     const r = await req('/api/sync', {
       method: 'POST',
       headers: { Authorization: `Bearer ${formulaMember.token}` },
-      body: { deviceId: `dev_${d}`, odometer: { dbFiles: 1, allTimeSteps: 1, allTimeTokens: 100 }, buckets: [] },
+      body: { account: fixtureAccount(formulaMember), deviceId: `dev_${d}`, odometer: { dbFiles: 1, allTimeSteps: 1, allTimeTokens: 100 }, buckets: [] },
     });
     assert.equal(r.status, 200);
   }
   const ninth = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${formulaMember.token}` },
-    body: { deviceId: 'dev_9_flood', odometer: { dbFiles: 1, allTimeSteps: 1, allTimeTokens: 100 }, buckets: [] },
+    body: { account: fixtureAccount(formulaMember), deviceId: 'dev_9_flood', odometer: { dbFiles: 1, allTimeSteps: 1, allTimeTokens: 100 }, buckets: [] },
   });
   assert.equal(ninth.status, 429);
   const ov = await (await req('/api/admin/overview', { headers: adminHeaders })).json();
@@ -534,15 +544,15 @@ test('Google Family Group rules: single family manager role, 6-member cap, and o
   const adminHeaders = { 'X-Admin-Key': 'fam-mgr-key' };
 
   // Create 1 family manager + 5 family members (6 total)
-  const m1 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', role: 'manager' } })).json();
+  const m1 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', email: 'alice@example.org', role: 'manager' } })).json();
   assert.equal(m1.member.role, 'manager');
   for (let i = 2; i <= 6; i++) {
-    const res = await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: `Member-${i}` } });
+    const res = await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: `Member-${i}`, email: `user-${i}@example.org` } });
     assert.equal(res.status, 201);
   }
 
   // 7th member is rejected by Google Family Group 6-member rule
-  const seventh = await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Overflow-7' } });
+  const seventh = await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Overflow-7', email: 'overflow-7@example.org' } });
   assert.equal(seventh.status, 400);
 
   // Promoting another member to family manager demotes the previous manager (only 1 manager allowed)
@@ -588,13 +598,14 @@ test('Enhanced board insights: dailyTrend, cache efficiency, cycle pacing, credi
     body: { monthlyPlanCost: 240, monthlyPlanCurrency: 'USD', cycleResetDay: 1 },
   });
 
-  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', role: 'manager', usageSince: null } })).json();
-  const bob = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', usageSince: null } })).json();
+  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', email: 'alice@example.org', role: 'manager', usageSince: null } })).json();
+  const bob = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', email: 'bob@example.org', usageSince: null } })).json();
 
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${alice.token}` },
     body: {
+      account: fixtureAccount(alice),
       deviceId: 'dev_alice_mac',
       buckets: [
         {
@@ -613,6 +624,7 @@ test('Enhanced board insights: dailyTrend, cache efficiency, cycle pacing, credi
     method: 'POST',
     headers: { Authorization: `Bearer ${bob.token}` },
     body: {
+      account: fixtureAccount(bob),
       deviceId: 'dev_bob_ide',
       buckets: [
         {
@@ -691,12 +703,13 @@ test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto s
 
   // 1. Single member using $750 in relative mode -> 100% of 1-member group MUST be 'ok' (no false-alarm over-cap!)
   const solo = await (
-    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'SoloManager', role: 'manager', usageSince: null } })
+    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'SoloManager', email: 'solomanager@example.org', role: 'manager', usageSince: null } })
   ).json();
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${solo.token}` },
     body: {
+      account: fixtureAccount(solo),
       deviceId: 'dev_solo',
       buckets: [
         {
@@ -725,9 +738,9 @@ test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto s
     headers: adminHeaders,
     body: { quotaPct: 40 },
   });
-  const m2 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem2', usageSince: null } })).json();
-  const m3 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem3', usageSince: null } })).json();
-  const m4 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem4', usageSince: null } })).json();
+  const m2 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem2', email: 'mem2@example.org', usageSince: null } })).json();
+  const m3 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem3', email: 'mem3@example.org', usageSince: null } })).json();
+  const m4 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem4', email: 'mem4@example.org', usageSince: null } })).json();
   assert.equal(m2.member.quotaPct, null);
 
   // Sync $20 each for Mem2, Mem3, Mem4 -> Total = $60 + $20 + $20 + $20 = $120
@@ -737,6 +750,7 @@ test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto s
       method: 'POST',
       headers: { Authorization: `Bearer ${mem.token}` },
       body: {
+        account: fixtureAccount(mem),
         deviceId: `dev_m${idx}`,
         buckets: [
           {
@@ -821,7 +835,11 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
   });
   assert.equal(badEmail.status, 400);
 
-  // 2. Create member with bound Google Family email -> invite embeds SHA-256 hash, admin overview shows masked hint only
+  assert.equal((await req('/api/admin/members', {
+    method: 'POST', headers: adminHeaders, body: { name: 'No email' },
+  })).status, 400);
+
+  // 2. The invite carries only the expected hash. The administrator knows the bound address.
   const created = await (
     await req('/api/admin/members', {
       method: 'POST',
@@ -840,7 +858,7 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
       headers: { Authorization: `Bearer ${created.token}` },
       body: {
         deviceId: 'dev_alice_mac',
-        account: { emailHash: wrongHash, source: 'cli-token', status: 'mismatch' },
+        account: { emailHash: wrongHash, source: 'agy-login-status', status: 'mismatch' },
         buckets: [
           {
             hourMs,
@@ -881,6 +899,29 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
   assert.equal(boardOpen.rules.maskPublicEmail, false);
   assert.equal(boardOpen.members[0].email, 'alice.member@gmail.com');
 
+  // 4. A failed check must not commit usage, cached quota or audit data, even with a stale hash.
+  for (const account of [undefined, { status: 'unknown', emailHash: expectedHash }, { status: 'verified' }]) {
+    const res = await req('/api/sync', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + created.token },
+      body: {
+        deviceId: 'dev_alice_mac', account, syncedAt: now, usageThroughAt: now, lookbackDays: 31,
+        buckets: [{ hourMs, source: 'cli', model: 'Gemini 4 Neon', inputTokens: 500_000, steps: 4 }],
+        odometer: { dbFiles: 2, allTimeSteps: 4, allTimeTokens: 500_000 },
+        subscriptionQuota: { source: 'agy-usage', emailHash: expectedHash, observedAt: now,
+          buckets: { 'gemini-weekly': { remainingFraction: 0.01 } } },
+      },
+    });
+    const result = await res.json();
+    assert.equal(result.member.accountStatus, 'unknown');
+    assert.equal(result.acceptedBuckets, 0);
+    assert.equal(result.masterQuotaUpdated, false);
+    assert.equal(result.usageThroughAt, null);
+  }
+  for (const table of ['usage_buckets', 'device_odometers', 'device_sync_coverage', 'subscription_quotas']) {
+    assert.equal((await db.get('SELECT COUNT(*) AS n FROM ' + table)).n, 0);
+  }
+  assert.equal((await db.get('SELECT last_email_hash FROM members')).last_email_hash, null);
+
   // 5. Switch to bound family email (`expectedHash`) -> server accepts buckets and flips status to 'verified'
   const verifiedSync = await (
     await req('/api/sync', {
@@ -888,7 +929,7 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
       headers: { Authorization: `Bearer ${created.token}` },
       body: {
         deviceId: 'dev_alice_mac',
-        account: { emailHash: expectedHash, source: 'cli-token', status: 'verified' },
+        account: { emailHash: expectedHash, source: 'agy-login-status', status: 'verified' },
         buckets: [
           {
             hourMs,
@@ -908,16 +949,19 @@ test('Google Family email SHA-256 binding: skips non-family sync buckets, masks 
   assert.equal(verifiedSync.member.accountStatus, 'verified');
   assert.equal(verifiedSync.member.dailyUsedUsd, 1.5);
 
-  // 6. Admin can unbind email via "-" without losing historical family usage
-  const unbindRes = await (
-    await req(`/api/admin/members/${created.member.id}`, {
-      method: 'PATCH',
-      headers: adminHeaders,
-      body: { email: '-' },
-    })
-  ).json();
-  assert.equal(unbindRes.accountBound, false);
-  assert.equal(unbindRes.accountStatus, 'unbound');
+  // 6. Editing or rotating a seat cannot produce an unbound invitation.
+  const path = '/api/admin/members/' + created.member.id;
+  for (const email of ['-', '', 'clear', null]) {
+    assert.equal((await req(path, { method: 'PATCH', headers: adminHeaders, body: { email } })).status, 400);
+  }
+  assert.equal((await req(path, {
+    method: 'PATCH', headers: adminHeaders, body: { email: 'changed@example.org' },
+  }).then(res => res.json())).accountStatus, 'unknown');
+  assert.equal((await req('/api/board').then(res => res.json())).members[0].usedUsd, 1.5);
+  await db.run('UPDATE members SET expected_email_hash=NULL WHERE id=?', [created.member.id]);
+  assert.equal((await req(path + '/rotate', { method: 'POST', headers: adminHeaders })).status, 400);
+  assert.equal((await req('/api/sync', { method: 'POST', headers: { Authorization: 'Bearer ' + created.token },
+    body: { deviceId: 'dev_alice_mac', buckets: [] } })).status, 409);
 
   db.close();
 });
@@ -970,7 +1014,7 @@ test('3-Tier Dynamic Pricing Engine: live models.dev sync + Tier 1 customPricing
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Pricer', role: 'manager', usageSince: null },
+      body: { name: 'Pricer', email: 'pricer@example.org', role: 'manager', usageSince: null },
     })
   ).json();
 
@@ -978,6 +1022,7 @@ test('3-Tier Dynamic Pricing Engine: live models.dev sync + Tier 1 customPricing
     method: 'POST',
     headers: { Authorization: `Bearer ${created.token}` },
     body: {
+      account: fixtureAccount(created),
       deviceId: 'dev_pricer',
       buckets: [
         {
@@ -1063,7 +1108,7 @@ test('Custom date range & yesterday window: filters both lower and upper bounds 
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Ranger', role: 'manager', usageSince: null },
+      body: { name: 'Ranger', email: 'ranger@example.org', role: 'manager', usageSince: null },
     })
   ).json();
 
@@ -1075,6 +1120,7 @@ test('Custom date range & yesterday window: filters both lower and upper bounds 
     method: 'POST',
     headers: { Authorization: `Bearer ${created.token}` },
     body: {
+      account: fixtureAccount(created),
       deviceId: 'dev_ranger',
       buckets: [
         { hourMs: Date.UTC(2026, 10, 27, 2, 0, 0), source: 'cli', model: 'Gemini 4 Neon', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, steps: 1 },
@@ -1138,7 +1184,7 @@ test('Custom date range & yesterday window: filters both lower and upper bounds 
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Second', role: 'member' },
+      body: { name: 'Second', email: 'second@example.org', role: 'member' },
     })
   ).json();
   assert.notEqual(mem2.member.color, created.member.color);
@@ -1173,7 +1219,7 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'TeleUser', role: 'manager' },
+      body: { name: 'TeleUser', email: 'teleuser@example.org', role: 'manager' },
     })
   ).json();
 
@@ -1186,6 +1232,7 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
       'cf-ipcountry': 'US',
     },
     body: {
+      account: fixtureAccount(created),
       deviceId: 'dev_macbook_abcd',
       client: { kind: 'cli', version: '0.3.1', platform: 'macOS' },
       buckets: [
@@ -1212,6 +1259,7 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
       'cf-ipcountry': 'JP',
     },
     body: {
+      account: fixtureAccount(created),
       deviceId: 'dev_winpc_9876',
       client: { kind: 'extension', version: '0.3.1', platform: 'win32' },
       buckets: [],
@@ -1321,13 +1369,13 @@ test('master subscription quota: only manager or admin API updates master quota,
   });
 
   const mgr = await (
-    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Owner', role: 'manager' } })
+    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Owner', email: 'owner@example.org', role: 'manager' } })
   ).json();
   const mem = await (
-    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Guest', role: 'member' } })
+    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Guest', email: 'guest@example.org', role: 'member' } })
   ).json();
 
-  // 1. Regular member sending subscriptionQuota MUST NOT overwrite master quota
+  // 1. Unverified quota from a regular member must not affect the family pool.
   const guestSync = await (
     await req('/api/sync', {
       method: 'POST',
@@ -1351,12 +1399,14 @@ test('master subscription quota: only manager or admin API updates master quota,
       method: 'POST',
       headers: { Authorization: `Bearer ${mgr.token}` },
       body: {
+        account: fixtureAccount(mgr),
         deviceId: 'mgr_dev',
         buckets: [],
         subscriptionQuota: {
           planTier: 'ULTRA',
           accountLabel: 'ow***@gmail.com',
-          source: 'agy-bar',
+          source: 'agy-usage',
+          emailHash: fixtureAccount(mgr).emailHash,
           observedAt: now - 60_000,
           buckets: {
             'gemini-5h': { remainingFraction: 0.8, resetTime: new Date(now + 2 * 3_600_000).toISOString() },
@@ -1395,7 +1445,8 @@ test('master subscription quota: only manager or admin API updates master quota,
       headers: adminHeaders,
       body: {
         planTier: 'Google AI Ultra',
-        source: 'agy-bar-refresh',
+        source: 'agy-usage',
+        emailHash: fixtureAccount(mgr).emailHash,
         gemini5hPct: 25,
         geminiWeeklyPct: 12,
         geminiWeeklyResetAt: now + 2 * 86_400_000,
@@ -1440,7 +1491,7 @@ test('master subscription quota: only manager or admin API updates master quota,
       headers: { Authorization: `Bearer ${mgr.token}` },
       body: {
         deviceId: 'mgr_dev',
-        account: { emailHash: wrongAcctHash, source: 'cli-token' },
+        account: { emailHash: wrongAcctHash, source: 'agy-login-status' },
         buckets: [],
         subscriptionQuota: {
           emailHash: wrongAcctHash,
@@ -1689,7 +1740,7 @@ test('cli-only passwordless auth: one-time CLI tickets, HttpOnly sessions, insta
   assert.equal(setRes.status, 200);
 
   const mem = await (
-    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', role: 'member' } })
+    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', email: 'bob@example.org', role: 'member' } })
   ).json();
 
   // 1. Anonymous requests to board/member/csv are strictly blocked (401, cli-only, no wildcard CORS)
@@ -1802,7 +1853,7 @@ test('Board & member detail expose serverVersion and per-device clientKind/clien
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Alice', role: 'member' },
+      body: { name: 'Alice', role: 'member', email: 'alice@example.com' },
     })
   ).json();
 
@@ -1829,10 +1880,10 @@ test('Board & member detail expose serverVersion and per-device clientKind/clien
   assert.equal(detail.devices[0].clientVersion, '0.6.4');
 
   const html = await (await req('/')).text();
-  assert.ok(html.includes('boardVersionBadge'));
+  assert.ok(!html.includes('boardVersionBadge'));
   assert.ok(html.includes('githubNavBtn'));
-  assert.ok(html.includes('https://github.com/xy-tuoren/agy-family'));
-  assert.ok(html.includes('copyUpgradeCmdBtn'));
+  assert.ok(html.includes('https://github.com/misuqian/agy-family'));
+  assert.ok(!html.includes('copyUpgradeCmdBtn'));
   assert.ok(html.includes('renderClientVersionTag'));
   assert.ok(html.includes('detail-kv-grid'));
   assert.ok(html.includes('detail-audit-box'));
@@ -1878,21 +1929,21 @@ test('subscription quota mode: pinned + auto-inherit 100% split, per-pool weekly
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Alice', role: 'manager', quotaPct: 40 },
+      body: { name: 'Alice', email: 'alice@example.org', role: 'manager', quotaPct: 40 },
     })
   ).json();
   const bob = await (
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Bob', role: 'member' },
+      body: { name: 'Bob', email: 'bob@example.org', role: 'member' },
     })
   ).json();
   const carol = await (
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Carol', role: 'member' },
+      body: { name: 'Carol', email: 'carol@example.org', role: 'member' },
     })
   ).json();
 
@@ -1902,6 +1953,7 @@ test('subscription quota mode: pinned + auto-inherit 100% split, per-pool weekly
     method: 'POST',
     headers: { Authorization: `Bearer ${alice.token}` },
     body: {
+      account: fixtureAccount(alice),
       usageThroughAt: clock, syncedAt: clock, lookbackDays: 31,
       odometer: { dbFiles: 1, allTimeSteps: 20, allTimeTokens: 15_000_000 },
       deviceId: 'dev_alice',
@@ -1933,6 +1985,7 @@ test('subscription quota mode: pinned + auto-inherit 100% split, per-pool weekly
     method: 'POST',
     headers: { Authorization: `Bearer ${bob.token}` },
     body: {
+      account: fixtureAccount(bob),
       usageThroughAt: clock, syncedAt: clock, lookbackDays: 31,
       odometer: { dbFiles: 1, allTimeSteps: 20, allTimeTokens: 15_000_000 },
       deviceId: 'dev_bob',
@@ -1954,6 +2007,7 @@ test('subscription quota mode: pinned + auto-inherit 100% split, per-pool weekly
     method: 'POST',
     headers: { Authorization: `Bearer ${carol.token}` },
     body: {
+      account: fixtureAccount(carol),
       usageThroughAt: clock, syncedAt: clock, lookbackDays: 31,
       odometer: { dbFiles: 1, allTimeSteps: 20, allTimeTokens: 15_000_000 },
       deviceId: 'dev_carol',
@@ -2544,7 +2598,7 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Carol', role: 'member' },
+      body: { name: 'Carol', email: 'carol@example.org', role: 'member' },
     })
   ).json();
   webhooks.length = 0;
@@ -2552,14 +2606,14 @@ test('quota sync hardening: stale/partial upsert guard, fresh equal-% confirmati
     const r = await req('/api/sync', {
       method: 'POST',
       headers: { Authorization: `Bearer ${carol.token}` },
-      body: { deviceId: `carol_empty_dev_${i}`, buckets: [] },
+      body: { account: fixtureAccount(carol), deviceId: `carol_empty_dev_${i}`, buckets: [] },
     });
     assert.equal(r.status, 200);
   }
   const dev9 = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${carol.token}` },
-    body: { deviceId: 'carol_empty_dev_9', buckets: [] },
+    body: { account: fixtureAccount(carol), deviceId: 'carol_empty_dev_9', buckets: [] },
   });
   assert.equal(dev9.status, 429);
   assert.ok(
@@ -2625,7 +2679,7 @@ test('anti-tamper noise suppression: minor bucket/odometer drift preserves MAX s
     body: { webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-noise', webhookFormat: 'feishu' },
   });
   const member = await (
-    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'NormalUser', usageSince: null } })
+    await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'NormalUser', email: 'normaluser@example.org', usageSince: null } })
   ).json();
 
   const h1 = Date.UTC(2026, 11, 2, 10, 0, 0);
@@ -2637,6 +2691,7 @@ test('anti-tamper noise suppression: minor bucket/odometer drift preserves MAX s
       method: 'POST',
       headers: { Authorization: `Bearer ${member.token}` },
       body: {
+        account: fixtureAccount(member),
         deviceId: 'win_dev_1',
         odometer: { dbFiles: 73, allTimeSteps: 19_031, allTimeTokens: 3_200_000_000 },
         buckets: [
@@ -2656,6 +2711,7 @@ test('anti-tamper noise suppression: minor bucket/odometer drift preserves MAX s
       method: 'POST',
       headers: { Authorization: `Bearer ${member.token}` },
       body: {
+        account: fixtureAccount(member),
         deviceId: 'win_dev_1',
         odometer: { dbFiles: 73, allTimeSteps: 19_027, allTimeTokens: 3_199_200_000 },
         buckets: [
@@ -2683,6 +2739,7 @@ test('anti-tamper noise suppression: minor bucket/odometer drift preserves MAX s
       method: 'POST',
       headers: { Authorization: `Bearer ${member.token}` },
       body: {
+        account: fixtureAccount(member),
         deviceId: 'win_dev_1',
         odometer: { dbFiles: 73, allTimeSteps: 19_031, allTimeTokens: 3_200_000_000 },
         buckets: [
@@ -2699,6 +2756,7 @@ test('anti-tamper noise suppression: minor bucket/odometer drift preserves MAX s
     method: 'POST',
     headers: { Authorization: `Bearer ${member.token}` },
     body: {
+      account: fixtureAccount(member),
       deviceId: 'win_dev_1',
       odometer: { dbFiles: 73, allTimeSteps: 19_031, allTimeTokens: 3_200_000_000 },
       buckets: [
@@ -2716,6 +2774,7 @@ test('anti-tamper noise suppression: minor bucket/odometer drift preserves MAX s
     method: 'POST',
     headers: { Authorization: `Bearer ${member.token}` },
     body: {
+      account: fixtureAccount(member),
       deviceId: 'win_dev_1',
       odometer: { dbFiles: 71, allTimeSteps: 19_000, allTimeTokens: 3_180_000_000 },
       buckets: [],
@@ -2816,7 +2875,7 @@ test('security audit v0.6.40: admin session key binding, no cookie self-renewal,
     await req1('/api/admin/members', {
       method: 'POST',
       headers: { 'X-Admin-Key': 'admin-key-v1' },
-      body: { name: 'PoisonTest', role: 'manager' },
+      body: { name: 'PoisonTest', email: 'poisontest@example.org', role: 'manager' },
     })
   ).json();
   // Set an admin manual quota at now + 10s
@@ -2840,6 +2899,7 @@ test('security audit v0.6.40: admin session key binding, no cookie self-renewal,
       method: 'POST',
       headers: { Authorization: `Bearer ${mem.token}`, 'CF-Connecting-IP': '198.51.100.22' },
       body: {
+        account: fixtureAccount(mem),
         deviceId: 'dev_sec_1',
         buckets: [
           {
@@ -3717,7 +3777,7 @@ test('quota sync accuracy v0.6.50: verified member snapshot survives later misma
 
   const xy = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'xy', role: 'manager', email: 'xy@gmail.com', quotaPct: 50 } })).json();
   const lkj = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'lkj', role: 'member', email: 'lkj@gmail.com', quotaPct: 50 } })).json();
-  const carol = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'carol', role: 'member' } })).json();
+  const carol = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'carol', email: 'carol@example.org', role: 'member' } })).json();
   const xyHash = await sha256Hex('xy@gmail.com');
   const lkjHash = await sha256Hex('lkj@gmail.com');
   const wrongHash = await sha256Hex('personal@gmail.com');
@@ -3805,12 +3865,12 @@ test('quota sync accuracy v0.6.50: verified member snapshot survives later misma
   assert.equal(board.masterSubscriptionQuota.gemini.weeklyPct, 0.4);
   assert.equal(board.masterSubscriptionQuota.thirdParty.weeklyPct, 83.5);
 
-  // 4. Unbound member carol syncs personal quota (5%), then admin binds carol's email
-  //    -> unbound row is tagged sync-unbound AND purged on email binding change so it never pollutes the pool!
+  // 4. An unverified device cannot store a personal quota under a bound member.
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${carol.token}` },
     body: {
+      account: { status: 'unknown', source: 'agy-login-status' },
       deviceId: 'dev_carol',
       buckets: [],
       subscriptionQuota: {
@@ -3823,9 +3883,9 @@ test('quota sync accuracy v0.6.50: verified member snapshot survives later misma
     },
   });
   board = await (await req('/api/board?period=7d')).json();
-  assert.equal(board.masterSubscriptionQuota.thirdParty.weeklyPct, 83.5, 'Unbound member quota must not affect family pool');
+  assert.equal(board.masterSubscriptionQuota.thirdParty.weeklyPct, 83.5, 'Unverified member quota must not affect family pool');
   const carolRowBeforeBind = await db.get('SELECT source FROM subscription_quotas WHERE scope = ?', [`member:${carol.member.id}`]);
-  assert.equal(carolRowBeforeBind.source, 'sync-unbound');
+  assert.equal(carolRowBeforeBind, null, 'An unverified account must not write a snapshot');
 
   await req(`/api/admin/members/${carol.member.id}`, {
     method: 'PATCH',
@@ -4075,7 +4135,9 @@ test('over-quota lock policy v0.6.51: 3-tier policy, auto-lock with manager/prov
   });
   let ovBypass = await (await req('/api/admin/overview', { headers: adminHeaders })).json();
   assert.ok(ovBypass.integrityEvents.some((e) => e.kind === 'lock.bypassed'), 'Auto-lock bypass must record lock.bypassed integrity event');
-  assert.ok(webhooks.some((w) => w.body.content.text.includes('绕过客户端锁定')), 'lock.bypassed must push webhook alert');
+  assert.ok(webhooks.some((w) => w.body.content.text.includes('疑似绕过本地客户端锁定') && w.body.content.text.includes('Bob')), 'lock.bypassed must push webhook alert');
+  const alert = await db.get("SELECT severity FROM integrity_events WHERE kind='lock.bypassed'");
+  assert.equal(alert.severity, 'high');
 
   // 7. Admin manual exemption ('unlocked') immediately unlocks Bob
   await req(`/api/admin/members/${bob.member.id}`, { method: 'PATCH', headers: adminHeaders, body: { lockMode: 'unlocked' } });
@@ -4235,7 +4297,7 @@ test('hosted usage retains its source on the board and respects the server accou
   const app = createApp({ db, adminKey: key });
   const call = (path, options) => app(new Request('http://localhost' + path, options));
   const created = await call('/api/admin/members', {
-    method: 'POST', headers: { 'X-Admin-Key': key }, body: JSON.stringify({ name: 'Fixture' }),
+    method: 'POST', headers: { 'X-Admin-Key': key }, body: JSON.stringify({ name: 'Fixture', email: 'before@family.example' }),
   });
   const member = await created.json();
   const sync = (body) => call('/api/sync', {
@@ -4245,7 +4307,7 @@ test('hosted usage retains its source on the board and respects the server accou
   const buckets = ['orca', 't3code', 'acp'].map((source) => ({
     hourMs, source, model: 'Gemini 4 Neon', inputTokens: 1_000_000, steps: 1,
   }));
-  assert.equal((await sync({ deviceId: 'first', buckets })).status, 200);
+  assert.equal((await sync({ deviceId: 'first', buckets, account: { emailHash: await sha256Hex('before@family.example') } })).status, 200);
   for (const source of ['orca', 't3code', 'acp']) {
     const board = await (await call('/api/board?period=7d&source=' + source)).json();
     assert.equal(board.source, source);
@@ -4311,11 +4373,12 @@ test('device recovery scopes first-contact blocks and waits for a successful mat
   const req = (path, headers, body, method = body ? 'POST' : 'GET') => app(new Request('https://board.test' + path, {
     method, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }));
-  const member = async name => (await req('/api/admin/members', admin, { name })).json();
+  const member = async name => (await req('/api/admin/members', admin, { name, email: name.toLowerCase() + '@example.com', usageSince: null })).json();
   const a = await member('Member');
   const b = await member('Second');
   const own = { Authorization: 'Bearer ' + a.token };
-  const sync = (deviceId, version, extra = {}) => req('/api/sync', own, { deviceId, client: { version }, incompleteSync: false, buckets: [], ...extra });
+  const account = { emailHash: await sha256Hex('member@example.com'), status: 'verified' };
+  const sync = (deviceId, version, extra = {}) => req('/api/sync', own, { deviceId, account, client: { version }, incompleteSync: false, buckets: [], ...extra });
   const setMinimum = v => req('/api/admin/settings', admin, { minClientVersion: v }, 'PATCH');
   const detail = async headers => (await req('/api/board/member/' + a.member.id, headers)).json();
   const reports = async () => (await detail(own)).versionReports;
@@ -4432,9 +4495,10 @@ test('simultaneous first block and delayed older block preserve the newer device
     method, body: JSON.stringify(body), headers: { ...headers, 'Content-Type': 'application/json' },
   }));
   const admin = { 'X-Admin-Key': 'fixture' };
-  const { token } = await (await request('/api/admin/members', { name: 'Fixture' }, admin)).json();
+  const { token } = await (await request('/api/admin/members', { name: 'Fixture', email: 'fixture@example.com' }, admin)).json();
   await request('/api/admin/settings', { minClientVersion: '2.0.0' }, admin, 'PATCH');
-  const sync = version => request('/api/sync', { deviceId: 'race-fixture', client: { version }, incompleteSync: false, buckets: [] },
+  const account = { emailHash: await sha256Hex('fixture@example.com'), status: 'verified' };
+  const sync = version => request('/api/sync', { account, deviceId: 'race-fixture', client: { version }, incompleteSync: false, buckets: [] },
     { Authorization: 'Bearer ' + token });
   const run = db.run;
   function pause(statement) {
@@ -4547,13 +4611,13 @@ test('subscription quota exact 100% boundary is warn (at limit) rather than over
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Master', role: 'manager', quotaPct: 50 },
+      body: { name: 'Master', email: 'master@example.org', role: 'manager', quotaPct: 50 },
     })
   ).json();
   await req('/api/admin/members', {
     method: 'POST',
     headers: adminHeaders,
-    body: { name: 'Teammate', role: 'member', quotaPct: 50 },
+    body: { name: 'Teammate', email: 'teammate@example.org', role: 'member', quotaPct: 50 },
   });
 
   // 1. Exact 50% consumed on Claude vs 50% limit (100% used -> warn), 3.6% on Gemini (7.2% used -> ok)
@@ -4561,6 +4625,7 @@ test('subscription quota exact 100% boundary is warn (at limit) rather than over
     method: 'POST',
     headers: { Authorization: `Bearer ${mgr.token}` },
     body: {
+      account: fixtureAccount(mgr),
       usageThroughAt: clock,
       syncedAt: clock,
       lookbackDays: 31,
@@ -4599,6 +4664,7 @@ test('subscription quota exact 100% boundary is warn (at limit) rather than over
     method: 'POST',
     headers: { Authorization: `Bearer ${mgr.token}` },
     body: {
+      account: fixtureAccount(mgr),
       usageThroughAt: clock,
       syncedAt: clock,
       lookbackDays: 31,
@@ -4717,10 +4783,10 @@ test('0% quota share supports web-only family members without consuming remainde
     );
   const adminHeaders = { 'X-Admin-Key': 'zero-key' };
 
-  const mgr = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mgr', role: 'manager', quotaPct: 50 } })).json();
-  const peer = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Peer' } })).json();
-  const web1 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'gemini-web1', quotaPct: 0 } })).json();
-  const web2 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'gemini-web2', quotaPct: 50 } })).json();
+  const mgr = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mgr', email: 'mgr@example.org', role: 'manager', quotaPct: 50 } })).json();
+  const peer = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Peer', email: 'peer@example.org' } })).json();
+  const web1 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'gemini-web1', email: 'gemini-web1@example.org', quotaPct: 0 } })).json();
+  const web2 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'gemini-web2', email: 'gemini-web2@example.org', quotaPct: 50 } })).json();
   assert.equal(web1.member.quotaPct, 0);
 
   await req(`/api/admin/members/${web2.member.id}`, {
@@ -4760,6 +4826,7 @@ test('0% quota share supports web-only family members without consuming remainde
     method: 'POST',
     headers: { Authorization: `Bearer ${mgr.token}` },
     body: {
+      account: fixtureAccount(mgr),
       deviceId: 'dev_mgr',
       ...scanAt(now, 0, 0),
       subscriptionQuota: { observedAt: now, buckets: { 'gemini-weekly': { remainingFraction: 1, resetTime: resetIso } } },
@@ -4769,7 +4836,7 @@ test('0% quota share supports web-only family members without consuming remainde
   await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${peer.token}` },
-    body: { deviceId: 'dev_peer', ...scanAt(now, 0, 0), buckets: [] },
+    body: { account: fixtureAccount(peer), deviceId: 'dev_peer', ...scanAt(now, 0, 0), buckets: [] },
   });
 
   now += 48 * hour;
@@ -4786,6 +4853,7 @@ test('0% quota share supports web-only family members without consuming remainde
     method: 'POST',
     headers: { Authorization: `Bearer ${mgr.token}` },
     body: {
+      account: fixtureAccount(mgr),
       deviceId: 'dev_mgr',
       ...scanAt(now, 10, 50_000),
       subscriptionQuota: { observedAt: now, buckets: { 'gemini-weekly': { remainingFraction: 0.8, resetTime: resetIso } } },
@@ -4796,6 +4864,7 @@ test('0% quota share supports web-only family members without consuming remainde
     method: 'POST',
     headers: { Authorization: `Bearer ${peer.token}` },
     body: {
+      account: fixtureAccount(peer),
       deviceId: 'dev_peer',
       ...scanAt(now, 5, 50_000),
       buckets: [{ hourMs: now, source: 'cli', model: 'Gemini 4 Neon', inputTokens: 50_000, steps: 5 }],
@@ -4826,6 +4895,7 @@ test('0% quota share supports web-only family members without consuming remainde
     method: 'POST',
     headers: { Authorization: `Bearer ${web1.token}` },
     body: {
+      account: fixtureAccount(web1),
       deviceId: 'dev_web1',
       ...scanAt(now, 4, 25_000),
       buckets: [{ hourMs: now, source: 'cli', model: 'Gemini 4 Neon', inputTokens: 25_000, steps: 4 }],
@@ -4881,20 +4951,20 @@ test('minimum client version gate: latest auto-follow mode, version selector opt
     );
   const adminHeaders = { 'X-Admin-Key': 'ver_gate_admin_key' };
 
-  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', role: 'manager', usageSince: null } })).json();
-  const bob = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', usageSince: null } })).json();
+  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', email: 'alice@example.org', role: 'manager', usageSince: null } })).json();
+  const bob = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', email: 'bob@example.org', usageSince: null } })).json();
 
   // Seed two live devices on distinct versions before enabling latest gate
   const seedOld = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${bob.token}` },
-    body: { deviceId: 'bob_laptop', client: { kind: 'cli', version: '0.6.52' }, buckets: [] },
+    body: { account: fixtureAccount(bob), deviceId: 'bob_laptop', client: { kind: 'cli', version: '0.6.52' }, buckets: [] },
   });
   assert.equal(seedOld.status, 200);
   const seedCur = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${alice.token}` },
-    body: { deviceId: 'alice_mac', client: { kind: 'cli', version: SERVER_VERSION }, buckets: [] },
+    body: { account: fixtureAccount(alice), deviceId: 'alice_mac', client: { kind: 'cli', version: SERVER_VERSION }, buckets: [] },
   });
   assert.equal(seedCur.status, 200);
 
@@ -4914,7 +4984,7 @@ test('minimum client version gate: latest auto-follow mode, version selector opt
   const blockedRes = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${bob.token}` },
-    body: { deviceId: 'bob_laptop', client: { kind: 'cli', version: '0.6.52' }, buckets: [] },
+    body: { account: fixtureAccount(bob), deviceId: 'bob_laptop', client: { kind: 'cli', version: '0.6.52' }, buckets: [] },
   });
   assert.equal(blockedRes.status, 426);
   const blockedJson = await blockedRes.json();
@@ -4925,7 +4995,7 @@ test('minimum client version gate: latest auto-follow mode, version selector opt
   const okLatestSync = await req('/api/sync', {
     method: 'POST',
     headers: { Authorization: `Bearer ${alice.token}` },
-    body: { deviceId: 'alice_mac', client: { kind: 'cli', version: SERVER_VERSION }, buckets: [] },
+    body: { account: fixtureAccount(alice), deviceId: 'alice_mac', client: { kind: 'cli', version: SERVER_VERSION }, buckets: [] },
   });
   assert.equal(okLatestSync.status, 200);
   const okLatestJson = await okLatestSync.json();
@@ -5035,12 +5105,13 @@ test('full-sync auto-lock: defer substantial usage, dedupe each pool and reasses
     overQuotaAction: 'auto-lock', autoLockRequireFullSync: true, webhookUrl: 'https://hooks.example.com/test',
   });
   assert.equal((await setup.json()).settings.autoLockRequireFullSync, true);
-  const peer = await (await req('admin/members', 'POST', { name: 'Peer', role: 'manager', quotaPct: 80 })).json();
-  const bob = await (await req('admin/members', 'POST', { name: 'Bob', quotaPct: 20 })).json();
+  const peer = await (await req('admin/members', 'POST', { name: 'Peer', email: 'peer@example.com', role: 'manager', quotaPct: 80 })).json();
+  const bob = await (await req('admin/members', 'POST', { name: 'Bob', email: 'bob@example.com', quotaPct: 20 })).json();
   const status = async () => (await req('member/status', 'GET', undefined, bob.token)).json();
   const bucket = (model, inputTokens) => ({ hourMs: now, source: 'cli', model, inputTokens, steps: 100 });
   const sync = async (user, buckets) => {
     const res = await req('sync', 'POST', {
+      account: { emailHash: await sha256Hex(user.member.emailAddress), status: 'verified' },
       deviceId: 'dev_' + user.member.name, syncedAt: now, usageThroughAt: now, lookbackDays: 31,
       odometer: { dbFiles: 1, allTimeSteps: buckets.length * 100, allTimeTokens: buckets.reduce((n, b) => n + b.inputTokens, 0) },
       buckets,
@@ -5049,7 +5120,7 @@ test('full-sync auto-lock: defer substantial usage, dedupe each pool and reasses
     return (await res.json()).member;
   };
   const geminiReset = now + 5 * 86_400_000;
-  const quota = { observedAt: now, buckets: {
+  const quota = { emailHash: await sha256Hex(peer.member.emailAddress), source: 'agy-usage', observedAt: now, buckets: {
     'gemini-weekly': { remainingFraction: 0.65, resetTime: new Date(geminiReset).toISOString() },
     '3p-weekly': { remainingFraction: 0.6, resetTime: new Date(now + 4 * 86_400_000).toISOString() },
   } };
@@ -5066,6 +5137,11 @@ test('full-sync auto-lock: defer substantial usage, dedupe each pool and reasses
   await sync(bob, usage);
   const held = webhooks.filter((w) => w.event === 'quota.subscription.provisional');
   assert.equal(held.length, 2);
+  assert.ok(held.every(w => w.memberName === 'Bob' && w.alertDeferred));
+  for (const field of ['email', 'emailAddress', 'emailHash', 'lastIp', 'devices', 'subscriptionUsage', 'lock']) {
+    assert.ok(held.every(w => !(field in w)), field);
+  }
+  assert.doesNotMatch(JSON.stringify(held), /@example\.com/);
   assert.deepEqual(held.map((w) => [w.alertPool, w.poolUsedPct, w.quotaUsedPct, w.quotaProvisional]), [
     ['gemini', 35, 175, true], ['thirdParty', 40, 200, true],
   ]);
@@ -5333,19 +5409,19 @@ test('admin member quota cap: rejects total pinned quota > 100% on create/edit/r
     );
 
   // 1. Reject single quota > 100 or negative on create
-  const overSingle = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'Bad', quotaPct: 120 } });
+  const overSingle = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'Bad', email: 'bad@example.org', quotaPct: 120 } });
   assert.equal(overSingle.status, 400);
-  const negSingle = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'Neg', quotaPct: -5 } });
+  const negSingle = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'Neg', email: 'neg@example.org', quotaPct: -5 } });
   assert.equal(negSingle.status, 400);
 
   // 2. Create xy (50%) and lkj (20%) -> total 70%, 30% remaining
-  const xy = await (await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'xy', role: 'manager', quotaPct: 50 } })).json();
-  const lkj = await (await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'lkj', role: 'member', quotaPct: 20 } })).json();
+  const xy = await (await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'xy', email: 'xy@example.org', role: 'manager', quotaPct: 50 } })).json();
+  const lkj = await (await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'lkj', email: 'lkj@example.org', role: 'member', quotaPct: 20 } })).json();
   assert.equal(xy.ok, true);
   assert.equal(lkj.ok, true);
 
   // 3. Creating a 3rd member with 35% (70 + 35 = 105 > 100) MUST fail with 400 & availableQuotaPct=30
-  const overCreate = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'alice', quotaPct: 35 } });
+  const overCreate = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'alice', email: 'alice@example.org', quotaPct: 35 } });
   assert.equal(overCreate.status, 400);
   const overCreateBody = await overCreate.json();
   assert.equal(overCreateBody.pinnedSum, 70);
@@ -5364,12 +5440,12 @@ test('admin member quota cap: rejects total pinned quota > 100% on create/edit/r
   assert.equal((await exactPatch.json()).quotaPct, 50);
 
   // 6. Creating a 0% web-only member while active pinned sum is 100% still succeeds!
-  const webRes = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'webonly', quotaPct: 0 } });
+  const webRes = await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'webonly', email: 'webonly@example.org', quotaPct: 0 } });
   assert.equal(webRes.status, 201);
 
   // 7. Pausing lkj (50%), allocating 40% to a new member (total 90%), then trying to resume lkj (90+50=140 > 100) -> 400!
   assert.equal((await req(`/api/admin/members/${lkj.member.id}`, { method: 'PATCH', headers: ah, body: { active: false } })).status, 200);
-  assert.equal((await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'bob', quotaPct: 40 } })).status, 201);
+  assert.equal((await req('/api/admin/members', { method: 'POST', headers: ah, body: { name: 'bob', email: 'bob@example.org', quotaPct: 40 } })).status, 201);
   const resumeOver = await req(`/api/admin/members/${lkj.member.id}`, { method: 'PATCH', headers: ah, body: { active: true } });
   assert.equal(resumeOver.status, 400);
   assert.equal((await resumeOver.json()).availableQuotaPct, 10);
@@ -5428,6 +5504,7 @@ test('admin member quota cap: rejects total pinned quota > 100% on create/edit/r
     method: 'POST',
     headers: { Authorization: `Bearer ${lkj.token}` },
     body: {
+      account: fixtureAccount(lkj),
       deviceId: 'lkj_clean_dev',
       odometer: { dbFiles: 3, allTimeSteps: 100, allTimeTokens: 500_000 },
       sessionWatermarks: [
@@ -5441,6 +5518,7 @@ test('admin member quota cap: rejects total pinned quota > 100% on create/edit/r
     method: 'POST',
     headers: { Authorization: `Bearer ${lkj.token}` },
     body: {
+      account: fixtureAccount(lkj),
       deviceId: 'lkj_clean_dev',
       odometer: { dbFiles: 3, allTimeSteps: 105, allTimeTokens: 520_000 },
       sessionWatermarks: [
@@ -5487,7 +5565,7 @@ test('admin member quota cap: rejects total pinned quota > 100% on create/edit/r
   db.close();
 });
 
-test('board update notifier & one-click Deploy Hook upgrade: caches release check, protects secrets/SSRF, and triggers deploy', async () => {
+test('dashboard makes no release checks and only triggers the configured Deploy Hook on admin request', async () => {
   const db = createSqliteAdapter(':memory:');
   let now = Date.UTC(2026, 11, 10, 23, 0, 0);
   const fetchLog = [];
@@ -5495,9 +5573,6 @@ test('board update notifier & one-click Deploy Hook upgrade: caches release chec
   const fetchFn = async (url, init = {}) => {
     const s = String(url);
     fetchLog.push({ url: s, method: init.method || 'GET', headers: init.headers || {}, redirect: init.redirect });
-    if (s.includes('registry.npmjs.org/agy-family/latest')) {
-      return new Response(JSON.stringify({ version: '0.7.5' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }
     if (s.startsWith('https://api.cloudflare.com/client/v4/workers/builds/deploy_hooks/')) {
       return new Response('accepted', { status: hookResponseStatus });
     }
@@ -5522,19 +5597,14 @@ test('board update notifier & one-click Deploy Hook upgrade: caches release chec
       }),
     );
 
-  // 1. Public release check detects newer version & caches upstream npm fetch (zero repeat outbound hits)
-  const rel1 = await (await req('/api/release/latest')).json();
-  assert.equal(rel1.ok, true);
-  assert.equal(rel1.currentVersion, '0.7.0');
-  assert.equal(rel1.latestVersion, '0.7.5');
-  assert.equal(rel1.hasUpdate, true);
-  assert.equal(rel1.releaseUrl, 'https://github.com/xy-tuoren/agy-family/releases/tag/v0.7.5');
-  assert.equal(rel1.deployHookConfigured, undefined, 'Non-admin callers must not see deploy hook presence');
-  assert.equal(fetchLog.length, 1);
-
-  const rel2 = await (await req('/api/release/latest')).json();
-  assert.equal(rel2.cached, true);
-  assert.equal(fetchLog.length, 1, 'Second release check within 1h TTL must hit isolate cache');
+  assert.equal((await req('/')).status, 200);
+  assert.equal((await req('/api/board')).status, 200);
+  assert.equal((await req('/api/admin/overview', { headers: ah })).status, 200);
+  for (const method of ['GET', 'HEAD']) {
+    assert.equal((await req('/api/release/latest', { method })).status, 404);
+    assert.equal((await req('/api/release/latest?force=1', { method, headers: ah })).status, 404);
+  }
+  assert.deepEqual(fetchLog, []);
 
   // 2. Reject unauthenticated upgrade trigger and unconfigured deploy hook
   assert.equal((await req('/api/admin/upgrade', { method: 'POST', body: {} })).status, 401);
@@ -5576,10 +5646,7 @@ test('board update notifier & one-click Deploy Hook upgrade: caches release chec
   const ovAfterTitle = await (await req('/api/admin/overview', { headers: ah })).json();
   assert.equal(ovAfterTitle.settings.deployHookTokenConfigured, true);
 
-  // Admin release check exposes deployHookConfigured & host (without leaking URL/token)
-  const adminRel = await (await req('/api/release/latest', { headers: ah })).json();
-  assert.equal(adminRel.deployHookConfigured, true);
-  assert.equal(adminRel.deployHookHost, 'api.cloudflare.com');
+  assert.deepEqual(fetchLog, [], 'saving a Deploy Hook must not contact the URL');
 
   // 5. Trigger one-click cloud upgrade -> sends POST with Bearer token & redirect: manual, enforces 30s cooldown
   const upg1 = await req('/api/admin/upgrade', { method: 'POST', headers: ah, body: {} });
@@ -5589,6 +5656,8 @@ test('board update notifier & one-click Deploy Hook upgrade: caches release chec
   assert.equal(upg1Body.status, 202);
   assert.equal(upg1Body.targetHost, 'api.cloudflare.com');
   const lastCall = fetchLog[fetchLog.length - 1];
+  assert.equal(fetchLog.length, 1);
+  assert.equal(lastCall.headers['User-Agent'], 'agy-family');
   assert.equal(lastCall.url, hookUrl);
   assert.equal(lastCall.method, 'POST');
   assert.equal(lastCall.redirect, 'manual');
@@ -5612,40 +5681,22 @@ test('board update notifier & one-click Deploy Hook upgrade: caches release chec
   })).json();
   assert.equal(clrRes.settings.deployHookTokenConfigured, false);
 
-  // 6. GitHub Releases fallback when npm fails + disableUpdateCheck guard
-  const ghOnlyFetch = async (url) => {
-    if (String(url).includes('registry.npmjs.org')) throw new Error('npm offline');
-    return new Response(
-      JSON.stringify({ tag_name: 'v0.7.9', html_url: 'https://github.com/xy-tuoren/agy-family/releases/tag/v0.7.9' }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
-    );
-  };
-  const ghApp = createApp({ db, adminKey: 'upg-secret-key', serverVersion: '0.7.1', fetchFn: ghOnlyFetch, nowFn: () => now });
-  const ghRel = await (await ghApp(new Request('https://upg.example.com/api/release/latest'))).json();
-  assert.equal(ghRel.latestVersion, '0.7.9');
-  assert.equal(ghRel.source, 'github');
-  assert.equal(ghRel.hasUpdate, true);
+  await req('/api/admin/settings', { method: 'PATCH', headers: ah, body: { deployHookToken: 'old-target-only' } });
+  const changed = await (await req('/api/admin/settings', {
+    method: 'PATCH', headers: ah, body: { deployHookUrl: hookUrl + '-new', deployHookToken: '' },
+  })).json();
+  assert.equal(changed.settings.deployHookTokenConfigured, false);
+  hookResponseStatus = 202;
+  assert.equal((await req('/api/admin/upgrade', { method: 'POST', headers: ah, body: {} })).status, 200);
+  assert.equal(fetchLog.at(-1).url, hookUrl + '-new');
+  assert.equal(fetchLog.at(-1).headers.Authorization, undefined);
 
-  const disabledApp = createApp({
-    db,
-    adminKey: 'upg-secret-key',
-    serverVersion: '0.7.1',
-    envDefaults: { disableUpdateCheck: true },
-    fetchFn: async () => { throw new Error('must not fetch'); },
-  });
-  const disRel = await (await disabledApp(new Request('https://upg.example.com/api/release/latest'))).json();
-  assert.equal(disRel.disabled, true);
-  assert.equal(disRel.hasUpdate, false);
-
-  // 7. Rendered HTML includes upgrade modal, Deploy Hook settings & valid inline JS
-  const html = renderDashboardHtml({ boardTitle: 'Upgrade Test' });
-  assert.ok(html.includes('id="upgradeOverlay"'));
-  assert.ok(html.includes('function focusAdminTargetField(target)'), 'Upgrade modal jump must deterministically open & select Deploy Hook input after loadAdmin');
-  assert.ok(html.includes("pendingAdminFocus = 'deployHook'"), 'Must preserve Deploy Hook focus target across unlock/loadAdmin');
+  const html = renderDashboardHtml({ boardTitle: 'Deploy Test' });
+  assert.doesNotMatch(html, /upgradeOverlay|boardVersionBadge|fetchLatestReleaseInfo|api\/release\/latest|xy-tuoren|registry\.npmjs\.org/);
   assert.ok(html.includes('id="setDeployHookUrl"'));
   assert.ok(html.includes('id="setDeployHookToken"'));
-  assert.ok(html.includes('triggerServerUpgradeBtn'));
-  assert.ok(html.includes('fetchLatestReleaseInfo'));
+  assert.ok(html.includes('id="triggerDeployHookBtn"'));
+  assert.ok(html.includes('id="setFamilyStartAt"'));
   for (const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
     new vm.Script(m[1]);
   }
@@ -5680,9 +5731,9 @@ test('three-state member presence separates real-time online (15m) from idle and
   assert.equal(evaluateMemberPresence(now - 50 * 3_600_000, { now, settings: { syncIntervalSeconds: 15, offlineAlertHours: 48 } }).presence, 'offline');
 
   await req('/api/admin/settings', { method: 'PATCH', headers: adminHeaders, body: { syncIntervalSeconds: 15, offlineAlertHours: 48 } });
-  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', role: 'manager', usageSince: null } })).json();
-  const bob = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', usageSince: null } })).json();
-  const carol = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Carol' } })).json();
+  const alice = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Alice', email: 'alice@example.com', role: 'manager', usageSince: null } })).json();
+  const bob = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Bob', email: 'bob@example.com', usageSince: null } })).json();
+  const carol = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Carol', email: 'carol@example.com' } })).json();
 
   // Carol synced 50h ago (offline), Bob synced 16h ago (idle), Alice synced 5m ago (online)
   const syncAt = async (tok, dev, ts) => {
@@ -5754,7 +5805,7 @@ test('member usage_since cutoff (#16 / PR #18): defaults to NULL, supports usage
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Newbie', usageSince: 'now' },
+      body: { name: 'Newbie', email: 'newbie@example.org', usageSince: 'now' },
     })
   ).json();
   assert.equal(newbie.member.usageSince, joinTs);
@@ -5764,7 +5815,7 @@ test('member usage_since cutoff (#16 / PR #18): defaults to NULL, supports usage
   const futurePost = await req('/api/admin/members', {
     method: 'POST',
     headers: adminHeaders,
-    body: { name: 'FutureTypo', usageSince: joinTs + 10 * 60_000 },
+    body: { name: 'FutureTypo', email: 'futuretypo@example.org', usageSince: joinTs + 10 * 60_000 },
   });
   assert.equal(futurePost.status, 400);
 
@@ -5783,6 +5834,7 @@ test('member usage_since cutoff (#16 / PR #18): defaults to NULL, supports usage
       method: 'POST',
       headers: { Authorization: `Bearer ${newbie.token}` },
       body: {
+        account: fixtureAccount(newbie),
         deviceId: 'dev_newbie',
         client: { kind: 'cli', version: '0.7.4' },
         syncedAt: now,
@@ -5823,7 +5875,7 @@ test('member usage_since cutoff (#16 / PR #18): defaults to NULL, supports usage
     await req('/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: { name: 'Legacy' },
+      body: { name: 'Legacy', email: 'legacy@example.org' },
     })
   ).json();
   assert.equal(legacy.member.usageSince, null);
@@ -5832,6 +5884,7 @@ test('member usage_since cutoff (#16 / PR #18): defaults to NULL, supports usage
     method: 'POST',
     headers: { Authorization: `Bearer ${legacy.token}` },
     body: {
+      account: fixtureAccount(legacy),
       deviceId: 'dev_legacy',
       buckets: [
         { hourMs: yesterdayHour, source: 'cli', model: 'Gemini 4 Neon', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, steps: 4 },
@@ -6031,9 +6084,9 @@ test('resolveFamilyQuotas (#21): splits exact remainder to 100%, returns 0% when
   t.after(() => db.close());
   const app = createApp({ db, adminKey: 'q21-key', nowFn: () => now });
   const ah = { 'X-Admin-Key': 'q21-key', 'Content-Type': 'application/json' };
-  await app(new Request('https://q21.example.test/api/admin/members', { method: 'POST', headers: ah, body: JSON.stringify({ name: 'Big', quotaPct: 99.9 }) }));
+  await app(new Request('https://q21.example.test/api/admin/members', { method: 'POST', headers: ah, body: JSON.stringify({ name: 'Big', email: 'big@example.org', quotaPct: 99.9 }) }));
   for (let i = 1; i <= 5; i++) {
-    await app(new Request('https://q21.example.test/api/admin/members', { method: 'POST', headers: ah, body: JSON.stringify({ name: `Auto${i}` }) }));
+    await app(new Request('https://q21.example.test/api/admin/members', { method: 'POST', headers: ah, body: JSON.stringify({ name: `Auto${i}`, email: `user-${i}@example.org` }) }));
   }
   const board = await (await app(new Request('https://q21.example.test/api/board?period=today'))).json();
   const autoRows = board.members.filter((m) => m.isAutoQuota);
@@ -6126,18 +6179,19 @@ test('subscription per-pool member shares: overrides inherit quota_pct, validate
         body: body ? JSON.stringify(body) : undefined,
       }),
     );
-  const mgrRes = await req('/api/admin/members', { method: 'POST', body: { name: 'Master', role: 'manager', quotaPct: 50, quotaPct3p: 10 } });
+  const mgrRes = await req('/api/admin/members', { method: 'POST', body: { name: 'Master', email: 'master@example.org', role: 'manager', quotaPct: 50, quotaPct3p: 10 } });
   assert.equal(mgrRes.status, 201);
   const mgr = await mgrRes.json();
   assert.equal(mgr.member.quotaPct3p, 10);
   assert.equal(mgr.member.quotaPctGemini, null);
-  const mate = await (await req('/api/admin/members', { method: 'POST', body: { name: 'Mate', quotaPct: 50, quotaPct3p: 90 } })).json();
+  const mate = await (await req('/api/admin/members', { method: 'POST', body: { name: 'Mate', email: 'mate@example.org', quotaPct: 50, quotaPct3p: 90 } })).json();
 
   const syncRes = await app(
     new Request('https://pools.example.com/api/sync', {
       method: 'POST',
       headers: { Authorization: `Bearer ${mgr.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        account: fixtureAccount(mgr),
         usageThroughAt: clock,
         syncedAt: clock,
         lookbackDays: 31,
@@ -6180,10 +6234,10 @@ test('subscription per-pool member shares: overrides inherit quota_pct, validate
 
   // A new member's total share is inherited by pools without an override (Claude: 10 + 90 + 10 > 100).
   assert.equal((await req(`/api/admin/members/${mgr.member.id}`, { method: 'PATCH', body: { quotaPct: 40 } })).status, 200);
-  const inherited = await req('/api/admin/members', { method: 'POST', body: { name: 'Kid', quotaPct: 10 } });
+  const inherited = await req('/api/admin/members', { method: 'POST', body: { name: 'Kid', email: 'kid@example.org', quotaPct: 10 } });
   assert.equal(inherited.status, 400);
   assert.equal((await inherited.json()).quotaScope, 'thirdParty');
-  const kidRes = await req('/api/admin/members', { method: 'POST', body: { name: 'Kid', quotaPct: 10, quotaPct3p: 0 } });
+  const kidRes = await req('/api/admin/members', { method: 'POST', body: { name: 'Kid', email: 'kid@example.org', quotaPct: 10, quotaPct3p: 0 } });
   assert.equal(kidRes.status, 201);
   const kid = await kidRes.json();
 
@@ -6238,7 +6292,7 @@ test('unlimited subscription pools: usage stays visible but never over / alerted
         body: body ? JSON.stringify(body) : undefined,
       }),
     );
-  const create = async (body) => (await req('/api/admin/members', { method: 'POST', body })).json();
+  const create = async (body) => (await req('/api/admin/members', { method: 'POST', body: { email: body.name + '@example.org', ...body } })).json();
   const mgr = await create({ name: 'Mgr', role: 'manager', quotaPct: 50 });
   const kid = await create({ name: 'Kid', quotaPct: 50 });
   const zero = await create({ name: 'Zero', quotaPct: 0 });
@@ -6249,6 +6303,7 @@ test('unlimited subscription pools: usage stays visible but never over / alerted
       method: 'POST',
       token: member.token,
       body: {
+        account: fixtureAccount(member),
         usageThroughAt: clock,
         syncedAt: clock,
         lookbackDays: 31,
@@ -6408,8 +6463,8 @@ test('combined #23 + #24 + #25 interactions: per-pool alert shares under full-sy
       body: body ? JSON.stringify(body) : undefined,
     }));
 
-  const mgr = await (await req('/api/admin/members', { method: 'POST', body: { name: 'Mgr', role: 'manager', quotaPct: 60 } })).json();
-  const peer = await (await req('/api/admin/members', { method: 'POST', body: { name: 'Peer', quotaPct: 40 } })).json();
+  const mgr = await (await req('/api/admin/members', { method: 'POST', body: { name: 'Mgr', email: 'mgr@example.org', role: 'manager', quotaPct: 60 } })).json();
+  const peer = await (await req('/api/admin/members', { method: 'POST', body: { name: 'Peer', email: 'peer@example.org', quotaPct: 40 } })).json();
 
   // Batch update sending only quotaPctGemini must preserve Mgr's stored quota_pct (60)
   const poolOnlyBatch = await req('/api/admin/members/quotas', {
@@ -6428,6 +6483,7 @@ test('combined #23 + #24 + #25 interactions: per-pool alert shares under full-sy
     method: 'POST',
     token: mgr.token,
     body: {
+      account: fixtureAccount(mgr),
       deviceId: 'dev_mgr',
       syncedAt: now,
       usageThroughAt: now,
@@ -6638,13 +6694,14 @@ test('audit regressions (#2-#6): hosted fork upgrade re-baseline, 0%-pool covera
       },
       body: body ? JSON.stringify(body) : undefined,
     }));
-  const devUser = await (await upgReq('/api/admin/members', { method: 'POST', body: { name: 'T3User', quotaPct: 50 } })).json();
+  const devUser = await (await upgReq('/api/admin/members', { method: 'POST', body: { name: 'T3User', email: 't3user@example.org', quotaPct: 50 } })).json();
 
   // Seed inflated pre-0.7.8 t3code sync in the CURRENT hour (200 steps across 4 DBs, 2 sessions of 100 steps each)
   const seed077 = await (await upgReq('/api/sync', {
     method: 'POST',
     token: devUser.token,
     body: {
+      account: fixtureAccount(devUser),
       deviceId: 't3_dev_1',
       client: { kind: 'cli', version: '0.7.7' },
       syncMode: 'full',
@@ -6669,6 +6726,7 @@ test('audit regressions (#2-#6): hosted fork upgrade re-baseline, 0%-pool covera
     method: 'POST',
     token: devUser.token,
     body: {
+      account: fixtureAccount(devUser),
       deviceId: 't3_dev_1',
       client: { kind: 'cli', version: '0.7.8' },
       syncMode: 'delta',
@@ -6699,6 +6757,7 @@ test('audit regressions (#2-#6): hosted fork upgrade re-baseline, 0%-pool covera
     method: 'POST',
     token: devUser.token,
     body: {
+      account: fixtureAccount(devUser),
       deviceId: 't3_dev_1',
       client: { kind: 'cli', version: '0.7.8' },
       syncMode: 'delta',
@@ -6720,11 +6779,12 @@ test('audit regressions (#2-#6): hosted fork upgrade re-baseline, 0%-pool covera
   assert.deepEqual(await upgDb.all('SELECT kind FROM integrity_events'), []);
 
   // Security guard: deleting DB files while upgrading <=0.7.7 -> 0.7.8 MUST NOT re-baseline buckets and MUST still flag odometer.shrink!
-  const devUser2 = await (await upgReq('/api/admin/members', { method: 'POST', body: { name: 'T3DeleteUser', quotaPct: 20 } })).json();
+  const devUser2 = await (await upgReq('/api/admin/members', { method: 'POST', body: { name: 'T3DeleteUser', email: 't3deleteuser@example.org', quotaPct: 20 } })).json();
   await upgReq('/api/sync', {
     method: 'POST',
     token: devUser2.token,
     body: {
+      account: fixtureAccount(devUser2),
       deviceId: 't3_dev_del',
       client: { kind: 'cli', version: '0.7.7' },
       syncMode: 'full',
@@ -6742,6 +6802,7 @@ test('audit regressions (#2-#6): hosted fork upgrade re-baseline, 0%-pool covera
     method: 'POST',
     token: devUser2.token,
     body: {
+      account: fixtureAccount(devUser2),
       deviceId: 't3_dev_del',
       client: { kind: 'cli', version: '0.7.8' },
       syncMode: 'delta',
@@ -6803,10 +6864,10 @@ test('Issue #29: unattributed subscription drops separate unattributedPct, prote
   });
 
   // 4-member Google AI Ultra family, 25% share each
-  const mA = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberA', role: 'manager', quotaPct: 25 } })).json();
-  const mB = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberB', quotaPct: 25 } })).json();
-  const mC = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberC', quotaPct: 25 } })).json();
-  const mD = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberD', quotaPct: 25 } })).json();
+  const mA = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberA', email: 'membera@example.org', role: 'manager', quotaPct: 25 } })).json();
+  const mB = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberB', email: 'memberb@example.org', quotaPct: 25 } })).json();
+  const mC = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberC', email: 'memberc@example.org', quotaPct: 25 } })).json();
+  const mD = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberD', email: 'memberd@example.org', quotaPct: 25 } })).json();
 
   const syncMember = async (m, devId, buckets = [], subQuota = null) =>
     (
@@ -6814,6 +6875,7 @@ test('Issue #29: unattributed subscription drops separate unattributedPct, prote
         method: 'POST',
         token: m.token,
         body: {
+          account: fixtureAccount(m),
           deviceId: devId,
           client: { kind: 'cli', version: '0.7.8' },
           syncMode: 'full',
@@ -7015,10 +7077,10 @@ test('Issue #30: pendingCoveragePct isolates unverified offline drops, partial a
     );
 
   await req('/api/admin/settings', { method: 'PATCH', body: { overQuotaAction: 'auto-lock', autoLockRequireFullSync: false } });
-  const mA = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberA', role: 'manager', quotaPct: 25 } })).json();
-  const mB = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberB', quotaPct: 25 } })).json();
-  const mC = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberC', quotaPct: 25 } })).json();
-  const mD = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberD', quotaPct: 25 } })).json();
+  const mA = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberA', email: 'membera@example.org', role: 'manager', quotaPct: 25 } })).json();
+  const mB = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberB', email: 'memberb@example.org', quotaPct: 25 } })).json();
+  const mC = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberC', email: 'memberc@example.org', quotaPct: 25 } })).json();
+  const mD = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemberD', email: 'memberd@example.org', quotaPct: 25 } })).json();
 
   const syncMember = async (m, deviceId, buckets, subscriptionQuota = null) =>
     (
@@ -7026,6 +7088,7 @@ test('Issue #30: pendingCoveragePct isolates unverified offline drops, partial a
         method: 'POST',
         token: m.token,
         body: {
+          account: fixtureAccount(m),
           deviceId,
           syncedAt: now,
           usageThroughAt: now,
@@ -7202,10 +7265,10 @@ test('Issue #30 audit regressions (P1 #1-#5): same-hour watermark isolation, imm
     method: 'PATCH',
     body: { overQuotaAction: 'auto-lock', autoLockRequireFullSync: false, webhookUrl: 'https://hooks.example.test/a30', webhookType: 'generic' },
   });
-  const mA = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MgrA', role: 'manager', quotaPct: 25 } })).json();
+  const mA = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MgrA', email: 'mgra@example.org', role: 'manager', quotaPct: 25 } })).json();
   const mB = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemB', quotaPct: 25, email: 'b@family.test' } })).json();
-  const mC = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemC', quotaPct: 25 } })).json();
-  const mD = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemD', quotaPct: 25 } })).json();
+  const mC = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemC', email: 'memc@example.org', quotaPct: 25 } })).json();
+  const mD = await (await req('/api/admin/members', { method: 'POST', body: { name: 'MemD', email: 'memd@example.org', quotaPct: 25 } })).json();
   const bHash = await sha256Hex('b@family.test');
 
   const sync = async (m, dev, buckets, subscriptionQuota = null, account = null) =>
@@ -7215,7 +7278,7 @@ test('Issue #30 audit regressions (P1 #1-#5): same-hour watermark isolation, imm
         token: m.token,
         body: {
           deviceId: dev,
-          ...(account ? { account } : {}),
+          account: account || fixtureAccount(m),
           syncedAt: now,
           usageThroughAt: now,
           lookbackDays: 31,
@@ -7426,13 +7489,13 @@ test('v0.7.11 server & UI hardening: P0-3 resetAt-shift & early-reset anti-hijac
   const badCreate = await req('/api/admin/members', {
     method: 'POST',
     headers: admin(),
-    body: { name: 'BadCap', dailyCapUsd: 'not-a-number' },
+    body: { name: 'BadCap', email: 'badcap@example.org', dailyCapUsd: 'not-a-number' },
   });
   assert.equal(badCreate.status, 400);
 
   const mgr = await (await req('/api/admin/members', { method: 'POST', headers: admin(), body: { name: 'Mgr', role: 'manager', email: 'mgr@gmail.com', quotaPct: 50 } })).json();
   const bob = await (await req('/api/admin/members', { method: 'POST', headers: admin(), body: { name: 'Bob', role: 'member', email: 'bob@gmail.com', quotaPct: 50, dailyCapUsd: 1 } })).json();
-  const web = await (await req('/api/admin/members', { method: 'POST', headers: admin(), body: { name: 'WebOnly', role: 'member', quotaPct: 0 } })).json();
+  const web = await (await req('/api/admin/members', { method: 'POST', headers: admin(), body: { name: 'WebOnly', email: 'webonly@example.org', role: 'member', quotaPct: 0 } })).json();
 
   const badPatch = await req(`/api/admin/members/${bob.member.id}`, {
     method: 'PATCH',
@@ -7691,10 +7754,9 @@ test('v0.7.11 server & UI hardening: P0-3 resetAt-shift & early-reset anti-hijac
   assert.equal(qpcAfterDel.covered_pct, null);
   assert.equal(qpcAfterDel.covered_usd, null);
 
-  // 10. UI fixes: P1-1 (X-View-Key), P2-3 (#upgradeOverlay z-index), P2-4 (no cap zeroing), P2-9 (d.rules.offlineAlertHours)
+  // 10. UI fixes: P1-1 (X-View-Key), P2-4 (no cap zeroing), P2-9 (d.rules.offlineAlertHours)
   const html = renderDashboardHtml({ boardTitle: 'UI Check' });
   assert.equal(html.includes("'X-Board-Key'"), false, 'P1-1: must never send X-Board-Key');
-  assert.ok(html.includes("#upgradeOverlay { z-index: 60; }"), 'P2-3: upgrade modal must stack above admin modal');
   assert.equal(html.includes('defaultDailyCapUsd: 0'), false, 'P2-4: saving rules must not wipe defaultDailyCapUsd');
   assert.ok(html.includes('d.rules?.offlineAlertHours'), 'P2-9: presence tooltip must read d.rules.offlineAlertHours');
 
@@ -8162,7 +8224,7 @@ test('self-hosted server-node hardening: 0o600 DB permissions, Brotli/Gzip compr
   const addRes = await fetch(`${baseUrl}/api/admin/members`, {
     method: 'POST',
     headers: { 'X-Admin-Key': 'adm_stage3_test', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'SelfHostAlice' }),
+    body: JSON.stringify({ name: 'SelfHostAlice', email: 'selfhostalice@example.org' }),
   });
   assert.equal(addRes.status, 201);
 
@@ -8232,6 +8294,7 @@ test('self-hosted server-node hardening: 0o600 DB permissions, Brotli/Gzip compr
 
 test('Stage 5 web dashboard: external immutable versioned assets, strict script-src self CSP, /api/board ETag 304, dialog ARIA, and zero window.confirm', async () => {
   const { SERVER_VERSION } = await import('../packages/server-core/src/http-utils.mjs');
+  const assetId = dashboardAssetId(SERVER_VERSION);
   const db = createSqliteAdapter(':memory:');
   let clock = Date.UTC(2026, 11, 17, 12, 0, 0);
   const app = createApp({ db, adminKey: 'adm_stage5', nowFn: () => clock });
@@ -8247,18 +8310,22 @@ test('Stage 5 web dashboard: external immutable versioned assets, strict script-
   const csp = rootRes.headers.get('content-security-policy') || '';
   assert.match(csp, /script-src 'self';/, 'GET /?assets=external must drop unsafe-inline from script-src');
   const rootHtml = await rootRes.text();
-  assert.ok(rootHtml.includes(`/assets/app.${SERVER_VERSION}.css`));
-  assert.ok(rootHtml.includes(`/assets/app.${SERVER_VERSION}.js`));
+  assert.ok(rootHtml.includes(`/assets/app.${assetId}.css`));
+  assert.ok(rootHtml.includes(`/assets/app.${assetId}.js`));
   assert.doesNotMatch(rootHtml, /<script>[\s\S]+<\/script>/, 'external-assets HTML should not inline the 160KB JS bundle');
 
-  // Verify ARIA dialog attributes on all 4 modals
-  for (const id of ['guideOverlay', 'upgradeOverlay', 'adminOverlay', 'confirmOverlay']) {
+  const oldAsset = await app(new Request('https://family.example/assets/app.' + SERVER_VERSION + '.js'));
+  assert.equal(oldAsset.headers.get('cache-control'), 'no-cache');
+  assert.doesNotMatch(await oldAsset.text(), /api\/release\/latest/);
+
+  // Verify ARIA dialog attributes on all remaining modals
+  for (const id of ['guideOverlay', 'adminOverlay', 'confirmOverlay']) {
     const tagRe = new RegExp(`id="${id}"[^>]*role="dialog"[^>]*aria-modal="true"|role="dialog"[^>]*aria-modal="true"[^>]*id="${id}"`);
     assert.match(rootHtml, tagRe, `${id} must declare role="dialog" and aria-modal="true"`);
   }
 
   // 2. Versioned CSS & JS bundles return weak ETag + Vary: Accept-Encoding + immutable caching + 304 on If-None-Match + HEAD
-  const jsRes = await app(new Request(`https://family.example/assets/app.${SERVER_VERSION}.js`));
+  const jsRes = await app(new Request(`https://family.example/assets/app.${assetId}.js`));
   assert.equal(jsRes.status, 200);
   assert.equal(jsRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   assert.equal(jsRes.headers.get('vary'), 'Accept-Encoding');
@@ -8270,7 +8337,7 @@ test('Stage 5 web dashboard: external immutable versioned assets, strict script-
   assert.equal(jsSource.includes('CSS.escape('), false, 'meter tooltip re-anchoring must not depend on CSS.escape in headless runtimes');
 
   const js304 = await app(
-    new Request(`https://family.example/assets/app.${SERVER_VERSION}.js`, {
+    new Request(`https://family.example/assets/app.${assetId}.js`, {
       headers: { 'If-None-Match': jsEtag },
     }),
   );
@@ -8278,13 +8345,13 @@ test('Stage 5 web dashboard: external immutable versioned assets, strict script-
   assert.equal(js304.headers.get('vary'), 'Accept-Encoding');
   assert.equal(await js304.text(), '');
 
-  for (const headPath of ['/health', '/', `/assets/app.${SERVER_VERSION}.js`, '/api/board?period=today']) {
+  for (const headPath of ['/health', '/', `/assets/app.${assetId}.js`, '/api/board?period=today']) {
     const headRes = await app(new Request(`https://family.example${headPath}`, { method: 'HEAD' }));
     assert.equal(headRes.status, 200, `HEAD ${headPath} must return 200`);
     assert.equal(await headRes.text(), '', `HEAD ${headPath} must have empty body`);
   }
 
-  const cssRes = await app(new Request(`https://family.example/assets/app.${SERVER_VERSION}.css`));
+  const cssRes = await app(new Request(`https://family.example/assets/app.${assetId}.css`));
   assert.equal(cssRes.status, 200);
   assert.equal(cssRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
 
@@ -8308,7 +8375,7 @@ test('Stage 5 web dashboard: external immutable versioned assets, strict script-
     new Request('https://family.example/api/admin/members', {
       method: 'POST',
       headers: { 'X-Admin-Key': 'adm_stage5', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Bob' }),
+      body: JSON.stringify({ name: 'Bob', email: 'bob@example.com' }),
     }),
   );
   assert.equal(createRes.status, 201);
@@ -8362,7 +8429,7 @@ test('Stage 6 hardening: agy-family backup CLI works locally, via explicit --url
   const createRes = await fetch(`${base}/api/admin/members`, {
     method: 'POST',
     headers: { 'X-Admin-Key': 'adm_backup_cli_key', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'Carol' }),
+    body: JSON.stringify({ name: 'Carol', email: 'carol@example.org' }),
   });
   assert.equal(createRes.status, 201);
 

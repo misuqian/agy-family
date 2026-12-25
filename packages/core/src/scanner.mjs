@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, win32 } from 'node:path';
-import { inspectHostedRootAuth, normalizeSha256Hex } from './account.mjs';
+import { normalizeSha256Hex } from './account.mjs';
 import { parseStepUsageMetadata } from './protobuf.mjs';
 import { loadSqliteAsync } from './quiet-sqlite-warning.mjs';
 import { isHostedUsageSource } from './usage-sources.mjs';
@@ -341,6 +341,7 @@ export async function scanLocalUsage({
   expectedEmailHash = '',
   trustHostedSources = false,
   forceRead = false,
+  entryFilter = null,
 } = {}) {
   const activeReader = reader || (await createNodeSqliteReader());
   if (!activeReader) {
@@ -370,10 +371,9 @@ export async function scanLocalUsage({
   const entries = [];
   const filesRead = [];
   const summaries = new Map();
+  const countedFiles = new Set();
   const seenFileIds = new Set();
   const skippedHostedSources = new Set();
-  const verifiedHostedSources = new Set();
-  const unverifiedHostedSources = new Set();
   let scannedDbs = 0;
   let cachedDbs = 0;
   let totalDbFiles = 0;
@@ -381,6 +381,7 @@ export async function scanLocalUsage({
   let skippedHostedDbs = 0;
 
   function recordEntry(entry, session, file) {
+    if (entryFilter) countedFiles.add(file);
     // Preserve Desktop App vs Antigravity 2.x standalone IDE surface identity so per-surface
     // account attribution never leaks personal usage or double-bills across coexisting installs.
     const outEntry =
@@ -413,12 +414,9 @@ export async function scanLocalUsage({
     try {
       const realDir = realpathSync.native(root.dir);
       const physicalSource = inferHostedSourceFromRealPath(realDir, Boolean(cleanExpected));
-      // Always track `authDir: realDir` so hosted directory symlinks (e.g. acp -> t3code or
-      // orcaA -> orcaB) inspect auth on the real physical target without altering cache keys
-      // on benign OS aliases like macOS `/var -> /private/var`.
       const effectiveRoot = priority(physicalSource) > priority(root.source)
-        ? { ...root, source: physicalSource, dir: realDir, authDir: realDir }
-        : { ...root, authDir: realDir };
+        ? { ...root, source: physicalSource, dir: realDir }
+        : root;
       const directory = statSync(effectiveRoot.dir, { bigint: true });
       const id = directory.ino ? directory.dev + ':' + directory.ino : realDir;
       const existing = physicalRoots.get(id);
@@ -433,12 +431,11 @@ export async function scanLocalUsage({
   // Evaluate hosted roots before native roots so hardlinked/aliased hosted DBs cannot leak into native scans.
   const orderedRoots = [...physicalRoots.values()].sort((a, b) => priority(b.source) - priority(a.source));
 
-  for (const { source, dir, authDir = dir, rootId = '' } of orderedRoots) {
+  for (const { source, dir, rootId = '' } of orderedRoots) {
     const isHosted = isHostedUsageSource(source);
     const matchesFilter = sourceFilter === 'all' || source === sourceFilter;
-    // Under bound mode, inspect hosted roots even on filtered scans so excluded hosted DBs
-    // (non-oauth, other-account, or skipped unverified/Orca) reserve their inodes in seenFileIds
-    // and cannot leak through hard links into a native root.
+    // Reserve excluded files even on filtered scans so hard links cannot
+    // move hosted usage into the native account's billing history.
     if (!matchesFilter && !(cleanExpected && isHosted)) continue;
     function reserveExcludedFile(file) {
       try {
@@ -461,7 +458,7 @@ export async function scanLocalUsage({
         const isSymlink = file.isSymbolicLink();
         if (!file.isFile() && !isSymlink) continue;
         if (isHosted && isSymlink) continue;
-        // Track staged Orca migration files so excluded/non-oauth/other-account Orca roots
+        // Track staged Orca migration files so excluded Orca roots
         // still reserve their inodes before any native hard-link alias is visited.
         if (source === 'orca' && dirNames.has(file.name + '.migrating')) {
           migratingFiles.push(file.name);
@@ -474,57 +471,16 @@ export async function scanLocalUsage({
       rootError(err, source);
       continue;
     }
-    const filenames = fileEntries.map((f) => f.name);
-
-    if (cleanExpected && isHosted) {
-      const rootAuth = inspectHostedRootAuth(authDir);
-      if (rootAuth.kind === 'non-oauth') {
-        // Explicit API key / Agent Platform profile: never part of the Google Family subscription pool.
-        filenames.forEach(reserveExcludedFile);
-        migratingFiles.forEach(reserveExcludedFile);
-        continue;
+    if (cleanExpected && isHosted && !trustHostedSources) {
+      for (const { name } of fileEntries) reserveExcludedFile(name);
+      migratingFiles.forEach(reserveExcludedFile);
+      if (matchesFilter && fileEntries.length) {
+        skippedHostedDbs += fileEntries.length;
+        skippedHostedSources.add(source);
       }
-      if (rootAuth.kind === 'oauth' && rootAuth.emailHash !== cleanExpected) {
-        // Verified to belong to a different Google account (excluded even if trustHostedSources is enabled).
-        filenames.forEach(reserveExcludedFile);
-        migratingFiles.forEach(reserveExcludedFile);
-        continue;
-      }
-      if (source === 'orca') {
-        if (!trustHostedSources) {
-          // Orca cannot prove per-step historical account ownership from its current token file alone;
-          // skip by default under bound mode until the user explicitly opts in via trustHostedSources.
-          filenames.forEach(reserveExcludedFile);
-          migratingFiles.forEach(reserveExcludedFile);
-          if (matchesFilter && filenames.length > 0) {
-            skippedHostedDbs += filenames.length;
-            skippedHostedSources.add('orca');
-          }
-          continue;
-        }
-        if (!matchesFilter) continue;
-        if (rootAuth.kind === 'oauth' && rootAuth.emailHash === cleanExpected) {
-          verifiedHostedSources.add('orca');
-        } else {
-          unverifiedHostedSources.add('orca');
-        }
-      } else if (rootAuth.kind === 'oauth') {
-        if (!matchesFilter) continue;
-        verifiedHostedSources.add(source);
-      } else if (trustHostedSources) {
-        if (!matchesFilter) continue;
-        // Unverified hosted store explicitly opted in by the user; filtered via account-ledger.
-        unverifiedHostedSources.add(source);
-      } else {
-        // Unverified hosted store under bound mode: skip safely without stalling native coverage/odometer.
-        filenames.forEach(reserveExcludedFile);
-        if (matchesFilter && filenames.length > 0) {
-          skippedHostedDbs += filenames.length;
-          skippedHostedSources.add(source);
-        }
-        continue;
-      }
+      continue;
     }
+    if (!matchesFilter) continue;
 
     for (const { name: file, isSymlink } of fileEntries) {
       const fullPath = join(dir, file);
@@ -548,41 +504,18 @@ export async function scanLocalUsage({
           const realFile = resolvedRealFile;
           const inferredFileHosted = inferHostedSourceFromRealPath(realFile, true);
           if (inferredFileHosted) {
-            let fileAuth = null;
-            if (cleanExpected) {
-              fileAuth = inspectHostedRootAuth(dirname(realFile));
-              if (fileAuth.kind === 'non-oauth' || (fileAuth.kind === 'oauth' && fileAuth.emailHash !== cleanExpected)) {
-                seenFileIds.add(fileId);
-                continue;
+            if (cleanExpected && !trustHostedSources) {
+              if (sourceFilter === 'all' || sourceFilter === inferredFileHosted) {
+                skippedHostedDbs += 1;
+                skippedHostedSources.add(inferredFileHosted);
               }
-              if (inferredFileHosted === 'orca' && !trustHostedSources) {
-                if (sourceFilter === 'all' || sourceFilter === 'orca') {
-                  skippedHostedDbs += 1;
-                  skippedHostedSources.add('orca');
-                }
-                seenFileIds.add(fileId);
-                continue;
-              }
-              if (inferredFileHosted !== 'orca' && !trustHostedSources && fileAuth.kind === 'unverified') {
-                if (sourceFilter === 'all' || sourceFilter === inferredFileHosted) {
-                  skippedHostedDbs += 1;
-                  skippedHostedSources.add(inferredFileHosted);
-                }
-                seenFileIds.add(fileId);
-                continue;
-              }
+              seenFileIds.add(fileId);
+              continue;
             }
             fileSource = inferredFileHosted;
             if (sourceFilter !== 'all' && fileSource !== sourceFilter) {
               seenFileIds.add(fileId);
               continue;
-            }
-            if (cleanExpected) {
-              if (fileAuth?.kind === 'oauth' && fileAuth.emailHash === cleanExpected) {
-                verifiedHostedSources.add(fileSource);
-              } else {
-                unverifiedHostedSources.add(fileSource);
-              }
             }
           }
         }
@@ -695,7 +628,10 @@ export async function scanLocalUsage({
   // Digests are already in the scanner cache; no additional per-step index is persisted here.
   function visitCountedSteps(visit) {
     const counted = (entry, session, file, fingerprint) => {
-      if (sourceFilter === 'all' || entry.source === sourceFilter) visit(entry, session, file, fingerprint);
+      if (sourceFilter !== 'all' && entry.source !== sourceFilter) return;
+      // Keep the raw cache local, but use the same account filter for billing,
+      // replay, anonymous session summaries and the device odometer.
+      if (!entryFilter || entryFilter(entry)) visit(entry, session, file, fingerprint);
     };
     for (const file of filesRead) {
       if (file.counted) {
@@ -711,9 +647,6 @@ export async function scanLocalUsage({
   for (const e of entries) {
     allTimeTokens += (Number(e.input) || 0) + (Number(e.output) || 0) + (Number(e.cacheRead) || 0);
   }
-
-  // A source is exclusively token-verified only if none of its scanned roots relied on unverified trust.
-  const pureVerifiedHostedSources = [...verifiedHostedSources].filter((src) => !unverifiedHostedSources.has(src));
 
   const prevCacheKeys = Object.keys(prevCache);
   const nextCacheKeys = Object.keys(nextCache);
@@ -742,15 +675,14 @@ export async function scanLocalUsage({
     hostedDiscoverySkipped,
     skippedHostedDbs,
     skippedHostedSources: [...skippedHostedSources].sort(),
-    verifiedHostedSources: pureVerifiedHostedSources.sort(),
     reader: activeReader.name,
     entries,
     scannedDbs,
     cachedDbs,
-    nativeCopies,
+    nativeCopies: entryFilter ? nativeCopies.filter(entryFilter) : nativeCopies,
     visitCountedSteps,
     odometer: {
-      dbFiles: totalDbFiles,
+      dbFiles: entryFilter ? countedFiles.size : totalDbFiles,
       allTimeSteps: entries.length,
       allTimeTokens,
     },

@@ -1,6 +1,5 @@
 services:
   agy-family:
-    image: ghcr.io/xy-tuoren/agy-family:latest
     build: .
     container_name: agy-family
     restart: unless-stopped

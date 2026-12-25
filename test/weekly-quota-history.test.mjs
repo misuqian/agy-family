@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { hashEmailSha256 } from '../packages/core/src/account.mjs';
 import vm from 'node:vm';
 import { createSqliteAdapter } from '../packages/server-node/src/db-sqlite.mjs';
 import {
@@ -131,22 +132,22 @@ test('weekly_pool_snapshots: records pre-reset dual-pool usage, seals on reset/j
   // Create 4 active members: Alice (manager), Bob, Carol, and WebOnly (0%)
   const alice = await api('/api/admin/members', {
     method: 'POST',
-    body: { name: 'Alice', role: 'manager', quotaPct: 33.4 },
+    body: { name: 'Alice', email: 'alice@example.org', role: 'manager', quotaPct: 33.4 },
     expectStatus: 201,
   });
   const bob = await api('/api/admin/members', {
     method: 'POST',
-    body: { name: 'Bob', quotaPct: 33.3 },
+    body: { name: 'Bob', email: 'bob@example.org', quotaPct: 33.3 },
     expectStatus: 201,
   });
   const carol = await api('/api/admin/members', {
     method: 'POST',
-    body: { name: 'Carol', quotaPct: 33.3 },
+    body: { name: 'Carol', email: 'carol@example.org', quotaPct: 33.3 },
     expectStatus: 201,
   });
   const webOnly = await api('/api/admin/members', {
     method: 'POST',
-    body: { name: 'WebOnly', quotaPct: 0 },
+    body: { name: 'WebOnly', email: 'webonly@example.org', quotaPct: 0 },
     expectStatus: 201,
   });
 
@@ -155,6 +156,7 @@ test('weekly_pool_snapshots: records pre-reset dual-pool usage, seals on reset/j
       method: 'POST',
       token: member.token,
       body: {
+        account: { emailHash: hashEmailSha256(member.member.emailAddress) },
         deviceId: `dev_${member.member.id}`,
         client: { kind: 'cli', version: '0.7.22', platform: 'darwin' },
         syncedAt,
@@ -345,8 +347,8 @@ test('weekly_pool_snapshots: Day-1 upgrade fallback derives previous week shares
     return data;
   };
 
-  const a = await api('/api/admin/members', { method: 'POST', body: { name: 'A', role: 'manager' }, expectStatus: 201 });
-  const b = await api('/api/admin/members', { method: 'POST', body: { name: 'B' }, expectStatus: 201 });
+  const a = await api('/api/admin/members', { method: 'POST', body: { name: 'A', email: 'a@example.org', role: 'manager' }, expectStatus: 201 });
+  const b = await api('/api/admin/members', { method: 'POST', body: { name: 'B', email: 'b@example.org' }, expectStatus: 201 });
 
   // Insert last week's usage buckets (4 days ago, strictly before local Monday 00:00)
   const lastThuHour = Math.floor((monNow - 4 * DAY_MS) / HOUR_MS) * HOUR_MS;
@@ -354,6 +356,7 @@ test('weekly_pool_snapshots: Day-1 upgrade fallback derives previous week shares
     method: 'POST',
     token: a.token,
     body: {
+      account: { emailHash: hashEmailSha256(a.member.emailAddress) },
       deviceId: 'dev_a',
       buckets: [{ hourMs: lastThuHour, source: 'cli', model: 'Gemini 4 Hydrogen', inputTokens: 800_000, steps: 10 }],
     },
@@ -362,6 +365,7 @@ test('weekly_pool_snapshots: Day-1 upgrade fallback derives previous week shares
     method: 'POST',
     token: b.token,
     body: {
+      account: { emailHash: hashEmailSha256(b.member.emailAddress) },
       deviceId: 'dev_b',
       buckets: [{ hourMs: lastThuHour, source: 'cli', model: 'Gemini 4 Hydrogen', inputTokens: 200_000, steps: 5 }],
     },
@@ -443,14 +447,15 @@ test('weekly_pool_snapshots: early full reset (100% with null resetAt) seals act
     return data;
   };
 
-  const a = await api('/api/admin/members', { method: 'POST', body: { name: 'A', role: 'manager' }, expectStatus: 201 });
-  const b = await api('/api/admin/members', { method: 'POST', body: { name: 'B' }, expectStatus: 201 });
+  const a = await api('/api/admin/members', { method: 'POST', body: { name: 'A', email: 'a@example.org', role: 'manager' }, expectStatus: 201 });
+  const b = await api('/api/admin/members', { method: 'POST', body: { name: 'B', email: 'b@example.org' }, expectStatus: 201 });
   const h = Math.floor(now / HOUR_MS) * HOUR_MS;
 
   await api('/api/sync', {
     method: 'POST',
     token: a.token,
     body: {
+      account: { emailHash: hashEmailSha256(a.member.emailAddress) },
       deviceId: 'dev_a',
       syncedAt: now,
       usageThroughAt: now,
@@ -469,6 +474,7 @@ test('weekly_pool_snapshots: early full reset (100% with null resetAt) seals act
     method: 'POST',
     token: b.token,
     body: {
+      account: { emailHash: hashEmailSha256(b.member.emailAddress) },
       deviceId: 'dev_b',
       syncedAt: now,
       usageThroughAt: now,
@@ -484,6 +490,7 @@ test('weekly_pool_snapshots: early full reset (100% with null resetAt) seals act
     method: 'POST',
     token: a.token,
     body: {
+      account: { emailHash: hashEmailSha256(a.member.emailAddress) },
       deviceId: 'dev_a',
       syncedAt: now,
       usageThroughAt: now,
@@ -536,8 +543,8 @@ test('quotaHistory.episodes: returns live current week, multi-week sealed snapsh
     return data;
   };
 
-  const a = await api('/api/admin/members', { method: 'POST', body: { name: 'Alpha', role: 'manager', color: '#f54e00' }, expectStatus: 201 });
-  const b = await api('/api/admin/members', { method: 'POST', body: { name: 'Beta', color: '#1f8a65' }, expectStatus: 201 });
+  const a = await api('/api/admin/members', { method: 'POST', body: { name: 'Alpha', email: 'alpha@example.org', role: 'manager', color: '#f54e00' }, expectStatus: 201 });
+  const b = await api('/api/admin/members', { method: 'POST', body: { name: 'Beta', email: 'beta@example.org', color: '#1f8a65' }, expectStatus: 201 });
 
   // Seed sealed Week 2 (gemini + thirdParty within 2h -> paired into 1 episode) and sealed Week 1 (gemini only)
   const w2GemShares = JSON.stringify([
@@ -587,6 +594,7 @@ test('quotaHistory.episodes: returns live current week, multi-week sealed snapsh
     method: 'POST',
     token: a.token,
     body: {
+      account: { emailHash: hashEmailSha256(a.member.emailAddress) },
       deviceId: 'dev_a',
       syncedAt: now,
       usageThroughAt: now,
@@ -661,9 +669,9 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     return data;
   };
 
-  const alice = await api('/api/admin/members', { method: 'POST', body: { name: 'Alice', role: 'manager' }, expectStatus: 201 });
-  const bob = await api('/api/admin/members', { method: 'POST', body: { name: 'Bob' }, expectStatus: 201 });
-  const carol = await api('/api/admin/members', { method: 'POST', body: { name: 'Carol' }, expectStatus: 201 });
+  const alice = await api('/api/admin/members', { method: 'POST', body: { name: 'Alice', email: 'alice@example.org', role: 'manager' }, expectStatus: 201 });
+  const bob = await api('/api/admin/members', { method: 'POST', body: { name: 'Bob', email: 'bob@example.org' }, expectStatus: 201 });
+  const carol = await api('/api/admin/members', { method: 'POST', body: { name: 'Carol', email: 'carol@example.org' }, expectStatus: 201 });
 
   const h1 = Math.floor(now / HOUR_MS) * HOUR_MS;
   // 1. All 3 devices register full coverage at 90% remaining (10% consumed):
@@ -674,6 +682,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: alice.token,
     body: {
+      account: { emailHash: hashEmailSha256(alice.member.emailAddress) },
       deviceId: 'dev_alice',
       syncedAt: now,
       usageThroughAt: now,
@@ -692,6 +701,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: bob.token,
     body: {
+      account: { emailHash: hashEmailSha256(bob.member.emailAddress) },
       deviceId: 'dev_bob',
       syncedAt: now,
       usageThroughAt: now,
@@ -704,6 +714,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: carol.token,
     body: {
+      account: { emailHash: hashEmailSha256(carol.member.emailAddress) },
       deviceId: 'dev_carol',
       syncedAt: now,
       usageThroughAt: now,
@@ -731,6 +742,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: alice.token,
     body: {
+      account: { emailHash: hashEmailSha256(alice.member.emailAddress) },
       deviceId: 'dev_alice',
       syncedAt: now,
       usageThroughAt: now,
@@ -749,6 +761,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: bob.token,
     body: {
+      account: { emailHash: hashEmailSha256(bob.member.emailAddress) },
       deviceId: 'dev_bob',
       syncedAt: now,
       usageThroughAt: now,
@@ -782,6 +795,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: alice.token,
     body: {
+      account: { emailHash: hashEmailSha256(alice.member.emailAddress) },
       deviceId: 'dev_alice',
       syncedAt: now,
       usageThroughAt: now,
@@ -812,6 +826,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: bob.token,
     body: {
+      account: { emailHash: hashEmailSha256(bob.member.emailAddress) },
       deviceId: 'dev_bob',
       syncedAt: now,
       usageThroughAt: now,
@@ -841,6 +856,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     method: 'POST',
     token: carol.token,
     body: {
+      account: { emailHash: hashEmailSha256(carol.member.emailAddress) },
       deviceId: 'dev_carol',
       syncedAt: now,
       usageThroughAt: now,
@@ -861,7 +877,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
   );
 
   // 4. Add newcomer Dave in Week 2 (`created_at = now > reset1`): Dave gets neutral baseline share, not windfall saver bonus
-  const dave = await api('/api/admin/members', { method: 'POST', body: { name: 'Dave' }, expectStatus: 201 });
+  const dave = await api('/api/admin/members', { method: 'POST', body: { name: 'Dave', email: 'dave@example.org' }, expectStatus: 201 });
   ov = await api('/api/admin/overview');
   const gemAfterDave = ov.quotaHistory.periods.previous.pools.gemini;
   assert.equal(gemAfterDave.byMember[dave.member.id].neutral, true);

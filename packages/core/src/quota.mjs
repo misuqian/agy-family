@@ -676,6 +676,21 @@ function pickFresherQuotaBucket(incoming, cached, now) {
   return incoming;
 }
 
+// The CLI may return only one pool. Keep other unexpired readings for this
+// account with their own observation times, never with the new timestamp.
+export function mergeUsageBuckets(incoming, previous, now) {
+  const merged = {};
+  const previousAt = Number(previous?.observedAt || previous?.updatedAt);
+  for (const { id } of QUOTA_WINDOWS) {
+    const next = normalizeBucketEntry(incoming?.[id], now, 'agy-usage');
+    const cached = previous?.source === 'agy-usage' && previousAt > 0
+      ? normalizeBucketEntry(previous.buckets?.[id], previousAt, 'agy-usage') : null;
+    const bucket = pickFresherQuotaBucket(next, cached, now);
+    if (bucket) merged[id] = bucket;
+  }
+  return merged;
+}
+
 function normalizeBucketsForOutput(rawBuckets, observedAt, now, source) {
   if (!rawBuckets || typeof rawBuckets !== 'object') return null;
   const out = {};

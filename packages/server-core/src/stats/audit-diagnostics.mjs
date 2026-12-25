@@ -1,6 +1,7 @@
 // Admin anti-tamper audit diagnostics: pool coverage gaps, multi-drop intersection correlation,
 // and solo-window drop-rate calibration summary.
 
+import { familyUsageParams, familyUsageSql } from '../usage-coverage.mjs';
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
 import { resolveEffectiveMinClientVersion } from '../http-utils.mjs';
@@ -50,8 +51,8 @@ export async function buildAdminAuditDiagnostics(
   } else {
     try {
       rows = await db.all(
-        'SELECT member_id, device_id, bucket_hour_ms, model, input_tokens, output_tokens, cache_read_tokens, steps, est_usd FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
-        [earliestStart, now + HOUR_MS],
+        `SELECT member_id, device_id, bucket_hour_ms, model, input_tokens, output_tokens, cache_read_tokens, steps, est_usd FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?`,
+        [...familyUsageParams(settings), earliestStart, now + HOUR_MS],
       );
     } catch {
       rows = [];

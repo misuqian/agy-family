@@ -5,7 +5,7 @@
 ## 提 PR 的基本方式
 
 1. **小修复 / 体验优化 / 明确需求**：直接 Fork 仓库、切出独立分支提交 PR 即可，尽量保持 **一个 PR 只聚焦一件事**，方便审阅和合入。
-2. **较大功能或协议 / 数据库结构改动**：建议先开一个 [Issue](https://github.com/xy-tuoren/agy-family/issues) 简单对齐方向，免得写完大段代码后再大改。
+2. **较大功能或协议 / 数据库结构改动**：建议先开一个 [Issue](https://github.com/misuqian/agy-family/issues) 简单对齐方向，免得写完大段代码后再大改。
 3. **版本与 Changelog**：PR 中**无需手动改版本号或 `CHANGELOG.md`**，合并后发版时会统一更新。
 
 ## 动代码前看一眼项目边界
@@ -41,7 +41,7 @@ Issues and Pull Requests are very welcome — whether it's a one-line bug fix, U
 ### Workflow
 
 - **Small fixes & clear improvements**: Fork, branch, and open a focused PR (prefer one topic per PR).
-- **Larger features or schema/protocol changes**: Please open an [Issue](https://github.com/xy-tuoren/agy-family/issues) first to align on scope before writing a large patch.
+- **Larger features or schema/protocol changes**: Please open an [Issue](https://github.com/misuqian/agy-family/issues) first to align on scope before writing a large patch.
 - **Versions & changelog**: No need to bump package versions or edit `CHANGELOG.md` in your PR — maintainers handle releases.
 
 ### Project Guardrails

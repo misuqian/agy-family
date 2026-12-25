@@ -1,7 +1,5 @@
-// Local copy of the board's sync interval.
-// The family manager sets one interval. Periodic sync and `sync --watch` read this
-// file to throttle automatic uploads. A local CLI flag never overrides the board interval.
-// Until a sync response has been saved (offline, or not synced yet), the interval is 180s.
+// The board interval controls sync --watch and ordinary quiet sync attempts.
+// Stop already decides whether to dispatch using elapsed time or the usage delta.
 
 import { homedir } from 'node:os';
 import { join } from 'node:path';

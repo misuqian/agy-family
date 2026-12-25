@@ -68,8 +68,13 @@ export function renderDashboardHtml({
   return buildDashboardHtmlDoc({ safeTitle, cleanVer, externalAssets: true });
 }
 
+// External assets are immutable. Rotate their URLs even when the package version stays the same.
+export function dashboardAssetId(cleanVer) {
+  return cleanVer + '-ui2';
+}
+
 function buildDashboardHtmlDoc({ safeTitle, cleanVer, externalAssets }) {
-  const assetVer = encodeURIComponent(cleanVer);
+  const assetVer = encodeURIComponent(dashboardAssetId(cleanVer));
   const stylesBlock = externalAssets
     ? `<link rel="stylesheet" href="/assets/app.${assetVer}.css" />`
     : `<style>\n${renderDashboardCss()}\n</style>`;
@@ -90,7 +95,7 @@ function buildDashboardHtmlDoc({ safeTitle, cleanVer, externalAssets }) {
 <meta name="theme-color" content="#171612" media="(prefers-color-scheme: dark)" />
 ${stylesBlock}
 </head>
-${renderBodyMarkup({ safeTitle, faviconSvg: FAVICON_SVG, serverVersion: cleanVer })}
+${renderBodyMarkup({ safeTitle, faviconSvg: FAVICON_SVG })}
 ${scriptBlock}
 </body>
 </html>`;

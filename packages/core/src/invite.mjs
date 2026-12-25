@@ -2,6 +2,8 @@
 // Allows non-technical Desktop IDE members to join a family board with a single copy-paste.
 
 export const INVITE_SCHEME = 'agyfam://join';
+export const REPOSITORY_URL = 'https://github.com/misuqian/agy-family';
+export const INSTALL_COMMAND = 'git clone ' + REPOSITORY_URL + '.git && cd agy-family && npm install -g .';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();

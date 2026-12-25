@@ -1,6 +1,7 @@
 // Quota anomaly detection, session watermark auditing, solo-rate sampling,
 // and deduped member/master threshold alerts.
 
+import { familyUsageParams, familyUsageSql } from './usage-coverage.mjs';
 import { normalizeModelName } from '../../core/src/protobuf.mjs';
 import { quotaWindowProblem } from '../../core/src/quota-windows.mjs';
 import { randomId } from './crypto.mjs';
@@ -46,7 +47,7 @@ export function fmtBoardHourZh(hourMs, timezoneOffsetMin = 480) {
 const MAX_SESSION_WATERMARKS_STORED = 96;
 const MAX_SESSION_WATERMARKS_INCOMING = 64;
 
-export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
+export function evaluateSessionWatermarks({ prevJson, incomingSessions, now, familyStartAt = null }) {
   const DAY_MS = 24 * 3_600_000;
   let prevMap = {};
   if (prevJson && typeof prevJson === 'string') {
@@ -60,6 +61,11 @@ export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
   if (!Array.isArray(incomingSessions)) {
     return { nextJson: prevJson || null, vanishedCount: 0, vanishedSteps: 0, shrunkenCount: 0, shrunkenSteps: 0 };
   }
+
+  // A family-only scan can legitimately shrink after a cutoff change. The reserved
+  // key cannot collide with a hexadecimal session ID and needs no D1 migration.
+  const scopeChanged = familyStartAt != null && prevMap._familyStartAt !== familyStartAt;
+  if (scopeChanged) prevMap = {};
 
   const incomingList = [];
   const incomingMap = new Map();
@@ -134,7 +140,8 @@ export function evaluateSessionWatermarks({ prevJson, incomingSessions, now }) {
     .slice(0, MAX_SESSION_WATERMARKS_STORED);
   const pruned = Object.fromEntries(entries);
   return {
-    nextJson: JSON.stringify(pruned),
+    nextJson: JSON.stringify(familyStartAt == null ? pruned : { _familyStartAt: familyStartAt, ...pruned }),
+    scopeChanged,
     vanishedCount,
     vanishedSteps,
     shrunkenCount,
@@ -386,8 +393,8 @@ export async function maybeRecordSoloQuotaSamples({
     const cycleRows = canReusePreloaded
       ? preloadedBuckets.filter((r) => r.bucket_hour_ms >= cycleStartMs && r.bucket_hour_ms <= now + HOUR_MS)
       : (await db.all(
-          'SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, steps, est_usd FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
-          [cycleStartMs, now + HOUR_MS],
+          `SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, steps, est_usd FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?`,
+          [...familyUsageParams(settings), cycleStartMs, now + HOUR_MS],
         )) || [];
     const curTotals = {};
     for (const r of cycleRows) {
@@ -773,8 +780,8 @@ export async function maybeDetectUnattributedQuotaDrop({
                 Number(r.bucket_hour_ms) >= windowStart - 2 * 3_600_000,
             )
           : (await db.all(
-              'SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, est_usd FROM usage_buckets WHERE updated_at > ? AND updated_at != ? AND bucket_hour_ms >= ?',
-              [windowStart, prevUpd || prevObs, windowStart - 2 * 3_600_000],
+              `SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, est_usd FROM ${familyUsageSql} WHERE updated_at > ? AND updated_at != ? AND bucket_hour_ms >= ?`,
+              [...familyUsageParams(settings), windowStart, prevUpd || prevObs, windowStart - 2 * 3_600_000],
             )) || [];
         const reportedByMember = new Map();
         let poolWindowUsd = 0;
@@ -872,8 +879,8 @@ export async function maybeDetectUnattributedQuotaDrop({
         const cycleRows = canReuseCycle
           ? preloadedBuckets.filter((r) => r.bucket_hour_ms >= cycleStartMs && r.bucket_hour_ms <= now + HOUR_MS)
           : (await db.all(
-              'SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, est_usd FROM usage_buckets WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
-              [cycleStartMs, now + HOUR_MS],
+              `SELECT member_id, model, input_tokens, output_tokens, cache_read_tokens, est_usd FROM ${familyUsageSql} WHERE bucket_hour_ms >= ? AND bucket_hour_ms <= ?`,
+              [...familyUsageParams(settings), cycleStartMs, now + HOUR_MS],
             )) || [];
         const reportedByMember = new Map();
         let cyclePoolUsd = 0;
@@ -1137,7 +1144,21 @@ export async function maybeAlertMemberQuotaThresholds({
       title: `[${settings.boardTitle}] 家庭成员配额比例${deferred ? '暂估超额' : isOver ? '超出' : '预警'}`,
       message: `${tm.name} ${alertPrefix}${modeLabel}${autoLockedSuffix}`,
       settings,
-      payload: { memberName: tm.name, quotaMode: todayBoard.summary.quotaMode, ...tm },
+      // The board row may contain an email, IP, device history and model breakdown.
+      // Generic JSON webhooks only need the fields describing this alert.
+      payload: {
+        memberName: tm.name,
+        quotaMode: todayBoard.summary.quotaMode,
+        quotaStatus: tm.quotaStatus,
+        quotaPct: tm.quotaPct,
+        quotaUsedPct: tm.quotaUsedPct,
+        poolUsedPct: tm.poolUsedPct,
+        sharePct: tm.sharePct,
+        alertPool: tm.alertPool || tm.limitingQuotaPool,
+        quotaProvisional: Boolean(tm.quotaProvisional),
+        alertDeferred: deferred,
+        alertPoolAutoLocked: alertLockActive,
+      },
       now,
       fetchFn,
     });

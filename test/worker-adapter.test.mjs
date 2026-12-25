@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { lookupRates } from '../packages/core/src/pricing.mjs';
 import { sha256Hex } from '../packages/server-core/src/crypto.mjs';
-import { pruneStaleRecords, SERVER_VERSION } from '../packages/server-core/src/index.mjs';
+import { makeStepMetadata } from './fixtures/usage.mjs';
+import { buildSyncPayload, fetchMemberIdentity } from '../packages/core/src/sync.mjs';
+import { createApp, pruneStaleRecords, SERVER_VERSION } from '../packages/server-core/src/index.mjs';
 import { ensureSchema } from '../packages/server-core/src/schema.mjs';
 import workerEntry, { createD1Adapter } from '../packages/worker/src/index.mjs';
 
@@ -134,7 +138,7 @@ test('Cloudflare Worker D1 adapter runs schema once per isolate, batches sync wr
       new Request('https://demo.workers.dev/api/admin/members', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Admin-Key': 'worker-admin-secret' },
-        body: JSON.stringify({ name: 'WorkerMember', color: '#34d399', dailyCapUsd: 12 }),
+        body: JSON.stringify({ name: 'WorkerMember', email: 'worker@example.com', color: '#34d399', dailyCapUsd: 12 }),
       }),
       env,
     );
@@ -148,6 +152,7 @@ test('Cloudflare Worker D1 adapter runs schema once per isolate, batches sync wr
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${created.token}` },
         body: JSON.stringify({
           deviceId: 'cf_dev_1',
+          account: { emailHash: await sha256Hex('worker@example.com'), status: 'verified' },
           client: { kind: 'extension', version: '0.2.0' },
           buckets: [
             {
@@ -389,12 +394,14 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
     'Content-Type': 'application/json',
   };
 
+  const email = 'alice@example.com';
+  const account = { emailHash: await sha256Hex(email), status: 'verified', source: 'agy-login-status' };
   // 1. Create a member and fill all 8 device slots
   const createRes = await workerEntry.fetch(
     new Request('https://board.example/api/admin/members', {
       method: 'POST',
       headers: adminHeaders,
-      body: JSON.stringify({ name: 'Alice', role: 'manager' }),
+      body: JSON.stringify({ name: 'Alice', role: 'manager', email }),
     }),
     env,
   );
@@ -412,6 +419,7 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
         method: 'POST',
         headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          account,
           deviceId: `device_slot_000${i}`,
           client: { kind: 'cli', version: SERVER_VERSION, platform: 'darwin' },
           syncedAt: syncNow,
@@ -437,6 +445,7 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
       method: 'POST',
       headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        account,
         deviceId: 'device_slot_0009',
         client: { kind: 'cli', version: SERVER_VERSION, platform: 'darwin' },
         buckets: [],
@@ -460,6 +469,7 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
       method: 'POST',
       headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        account,
         deviceId: 'device_slot_0009',
         client: { kind: 'cli', version: SERVER_VERSION, platform: 'darwin' },
         buckets: [],
@@ -488,6 +498,7 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
       method: 'POST',
       headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        account,
         deviceId: 'device_slot_0010',
         client: { kind: 'cli', version: SERVER_VERSION, platform: 'win32' },
         syncedAt: tenthNow,
@@ -496,6 +507,7 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
         buckets: [],
         odometer: { dbFiles: 2, allTimeSteps: 5, allTimeTokens: 5000 },
         subscriptionQuota: {
+          emailHash: account.emailHash,
           planTier: 'PRO',
           observedAt: tenthNow,
           buckets: {
@@ -534,6 +546,7 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
         method: 'POST',
         headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          account,
           deviceId: 'device_slot_0001',
           client: { kind: 'cli', version: spoofVer, platform: 'darwin' },
           syncedAt: spoofNow,
@@ -564,11 +577,13 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
       method: 'POST',
       headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        account,
         deviceId: 'device_slot_0010',
         client: { kind: 'cli', version: SERVER_VERSION, platform: 'win32' },
         buckets: [],
         odometer: { dbFiles: 2, allTimeSteps: 5, allTimeTokens: 5000 },
         subscriptionQuota: {
+          emailHash: account.emailHash,
           planTier: 'PRO',
           observedAt: tenthNow,
           buckets: {
@@ -613,4 +628,81 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
   assert.equal(lookupRates('gemini-4-hydrogen', { customPricing: null, pricingCache: cache, useLocalSources: false }).input, 1.5);
   assert.equal(lookupRates('totally-unlisted-9999', { useLocalSources: false, fallback: false }), null);
   assert.equal(lookupRates('totally-unlisted-9999', { useLocalSources: false, fallback: true }).isFallback, true);
+});
+
+test('family start in UTC+8 filters SQLite steps before aggregation and recalculates the first hour on D1', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-family-cutoff-'));
+  const DB = createMockD1Binding();
+  t.after(() => { DB.close(); rmSync(home, { recursive: true, force: true }); });
+  const hour = Date.UTC(2026, 11, 20, 6);
+  const cutoff = hour + 35 * 60_000 + 9000;
+  const now = hour + 55 * 60_000;
+  const dir = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, 'usage.db'));
+  db.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB)');
+  const insert = db.prepare('INSERT INTO steps VALUES (15, 3, ?)');
+  // A large change in the start time must not be misreported as deleted history.
+  for (let i = 1; i <= 55; i++) insert.run(makeStepMetadata({ tsMs: cutoff - i, input: i }));
+  for (const dt of [0, 1000, 2000, 3000]) insert.run(makeStepMetadata({ tsMs: cutoff + dt }));
+  db.close();
+
+  const adapter = createD1Adapter(DB);
+  const app = createApp({ db: adapter, nowFn: () => now, adminKey: 'test-admin',
+    fetchFn: async () => { throw new Error('unexpected external call'); } });
+  const url = 'https://board.test';
+  const admin = { 'X-Admin-Key': 'test-admin' };
+  const call = (path, method = 'GET', body, headers = admin) => app(new Request(url + '/api/' + path, {
+    method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  }));
+  const created = await (await call('admin/members', 'POST', { name: 'Member', email: 'member@example.com' })).json();
+  const token = created.token;
+  const auth = { Authorization: 'Bearer ' + token };
+  const deviceId = 'desktop01';
+  const emailHash = await sha256Hex('member@example.com');
+  const accountWindows = { checks: [{ checkedAt: hour }], windows: [{ from: hour, status: 'observed', emailHash }] };
+  const getIdentity = () => fetchMemberIdentity({ url, token, deviceId, fetchFn: (url, init) => app(new Request(url, init)) });
+  let fileCache;
+  const recalculate = async (value, expectedStart, count) => {
+    const saved = await call('admin/settings', 'PATCH', { familyStartAt: value });
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).settings.familyStartAt, expectedStart);
+    const identity = await getIdentity();
+    assert.equal(identity.familyStartAt, expectedStart);
+    const { scan, payload } = await buildSyncPayload({ home, now, deviceId, fileCache, accountWindows, ...identity });
+    if (fileCache) assert.equal(scan.cachedDbs, 1);
+    fileCache = scan.nextCache;
+    assert.equal(payload.account.status, 'verified');
+    assert.equal(payload.odometer.allTimeSteps, count);
+    assert.equal(payload.buckets.length, 1);
+    assert.equal(payload.buckets[0].hourMs, hour);
+    assert.equal(payload.buckets[0].steps, count);
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const res = await call('sync', 'POST', payload, auth);
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.acceptedBuckets, 1);
+      assert.equal(data.integrityBlocked, 0);
+      assert.equal(data.member.accountStatus, 'verified');
+    }
+    const board = await (await call('board?period=today')).json();
+    const detail = await (await call('board/member/' + created.member.id + '?period=today')).json();
+    assert.equal(board.members[0].steps, count);
+    assert.equal(detail.periodSteps, count);
+    for (const view of [board, detail]) assert.equal(view.hourly.find(slot => slot.hourMs === hour).steps, count);
+    const overview = await (await call('admin/overview')).json();
+    assert.equal(overview.settings.familyStartAt, expectedStart);
+    assert.equal(overview.members[0].account_status, 'verified');
+    assert.deepEqual(overview.integrityEvents.map(item => item.kind), []);
+    return payload;
+  };
+  assert.equal((await call('admin/settings', 'PATCH', { familyStartAt: '2026-02-30T14:35:09' })).status, 400);
+  await recalculate(null, null, 59);
+  const earlier = await recalculate('2026-12-20T14:35:09', cutoff, 4);
+  await recalculate(cutoff + 1, cutoff + 1, 3);
+  const stale = await call('sync', 'POST', earlier, auth);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'FAMILY_START_CHANGED');
+  await recalculate(cutoff - 1, cutoff - 1, 5);
+  await recalculate(null, null, 59);
 });

@@ -529,12 +529,11 @@ function aggregatePoolBucketsInWindow({
     const h = Number(b.bucket_hour_ms);
     if (!Number.isFinite(h) || h < startMs) continue;
     if (resetHourFloor != null) {
-      if (h > resetHourFloor) continue;
+      if (h >= strictResetCapMs) continue;
       // When resetAt sits mid-hour (e.g. 14:37), Week 2's cycleStartMs floors to 14:00; only keep
       // the boundary hour in Week 1 if it was already synced before strictResetCapMs so post-reset
       // activity in 14:37..14:59 belongs exclusively to Week 2.
-      if (h === resetHourFloor) {
-        if (strictResetCapMs === resetHourFloor) continue;
+      if (h >= resetHourFloor) {
         const upd = Number(b.updated_at);
         if (!Number.isFinite(upd) || upd > strictResetCapMs) continue;
       }
