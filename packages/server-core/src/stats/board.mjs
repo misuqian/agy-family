@@ -301,16 +301,11 @@ export async function buildBoardPayload(
   // Build 24h timeline slots (exact 00:00..23:00 for single-day yesterday/custom, rolling 24h otherwise)
   const curHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const hourlyMap = new Map();
-  if (win.period === 'yesterday' || (win.period === 'custom' && win.days === 1)) {
-    for (let i = 0; i < 24; i++) {
-      const h = win.startMs + i * HOUR_MS;
-      hourlyMap.set(h, { hourMs: h, usd: 0, tokens: 0, steps: 0, _members: new Map() });
-    }
-  } else {
-    for (let i = 23; i >= 0; i--) {
-      const h = curHour - i * HOUR_MS;
-      hourlyMap.set(h, { hourMs: h, usd: 0, tokens: 0, steps: 0, _members: new Map() });
-    }
+  const firstHour = win.period === 'yesterday' || (win.period === 'custom' && win.days === 1)
+    ? win.startMs : curHour - 23 * HOUR_MS;
+  for (let i = 0; i < 24; i++) {
+    const hourMs = firstHour + i * HOUR_MS;
+    hourlyMap.set(hourMs, { hourMs, usd: 0, tokens: 0, outputTokens: 0, cacheReadTokens: 0, steps: 0, _members: new Map() });
   }
 
   // Build daily trend slots
@@ -409,10 +404,12 @@ export async function buildBoardPayload(
     const modName = normalizeModelName(b.model);
     const savedUsd = estimateCacheSavedUsd({ model: modName, cacheRead: cached, ...rateLookupOpts });
 
-    if (inHourly) {
+    if (inHourly && memberObj) {
       const slot = hourlyMap.get(hourKey);
       slot.usd = roundUsd(slot.usd + usd);
       slot.tokens += tok;
+      slot.outputTokens += out;
+      slot.cacheReadTokens += cached;
       slot.steps += steps;
       addSlotMember(slot, memberObj, usd, tok);
     }
@@ -631,6 +628,7 @@ export async function buildBoardPayload(
     const recentDevices = (knownDev?.list || []).map((kd) => ({
       tag: formatShortDeviceTag(kd.device_id),
       platform: kd.platform || '',
+      clientCommitHash: kd.client_commit_hash || null,
       lastSeenAt: Number(kd.last_seen_at) || null,
       firstSeenAt: Number(kd.first_seen_at) || null,
       usageThroughAt: Number(kd.through_at) || null,
@@ -683,6 +681,7 @@ export async function buildBoardPayload(
       lastSeenAt: agg.lastSeenAt,
       lastClientKind: agg.lastClientKind || latestDev?.client_kind || null,
       lastClientVersion: agg.lastClientVersion || latestDev?.client_version || null,
+      lastClientCommitHash: latestDev?.client_commit_hash || null,
       presence: presenceState.presence,
       online: presenceState.online,
       accountBound: Boolean(raw.expected_email_hash),
@@ -786,7 +785,9 @@ export async function buildBoardPayload(
     h.sharePct = hourlyTotalUsd > 0 ? roundPct(((Number(h.usd) || 0) / hourlyTotalUsd) * 100) : 0;
     h.poolPct = poolTotalCredits > 0 ? roundPct((((Number(h.usd) || 0) * creditsPerUsd) / poolTotalCredits) * 100) : null;
   }
-  const tokenSpeedPrediction = computeTokenSpeedPrediction(hourlyList, now);
+  const tokenSpeedPrediction = computeTokenSpeedPrediction(
+    win.startMs <= now && now <= win.endMs ? hourlyList : [], now,
+  );
 
   const dailyTrendList = Array.from(dailyTrendMap.values()).map(finalizeSlotMembers);
   const trendTotalUsd = dailyTrendList.reduce((s, d) => s + (Number(d.usd) || 0), 0);
@@ -1273,6 +1274,7 @@ export async function buildMemberDetailPayload(
         platform: meta?.platform || '',
         clientKind: meta?.client_kind || '',
         clientVersion: meta?.client_version || '',
+        clientCommitHash: meta?.client_commit_hash || null,
         ip: formatBoardIp(meta?.last_ip || '', maskPublicIp),
         maskedIp: formatBoardIp(meta?.last_ip || '', maskPublicIp),
         country: meta?.last_country || '',
@@ -1456,7 +1458,7 @@ export function buildBoardCsv(board) {
         board.period,
         Number(m.sharePct || 0).toFixed(1),
         Number(m.quotaPct || 0).toFixed(1),
-        m.quotaStatus === 'pending' ? '' : Number(m.quotaUsedPct || 0).toFixed(1),
+        m.quotaStatus === 'pending' || m.quotaUsedPct == null ? '' : Number(m.quotaUsedPct).toFixed(1),
         m.quotaStatus || 'ok',
         Number(m.usedUsd || 0).toFixed(4),
         Number(m.capUsd || 0).toFixed(2),

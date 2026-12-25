@@ -731,6 +731,7 @@ test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto s
   assert.equal(boardSolo.members[0].isAutoQuota, true);
   assert.equal(boardSolo.members[0].sharePct, 100);
   assert.equal(boardSolo.members[0].quotaStatus, 'ok');
+  assert.equal(boardSolo.members[0].quotaUsedPct, null);
 
   // 2. Add 3 more members: pin SoloManager at 40%, leave 3 unset -> remaining 60% splits equally into 20% each!
   await req(`/api/admin/members/${solo.member.id}`, {
@@ -742,6 +743,22 @@ test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto s
   const m3 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem3', email: 'mem3@example.org', usageSince: null } })).json();
   const m4 = await (await req('/api/admin/members', { method: 'POST', headers: adminHeaders, body: { name: 'Mem4', email: 'mem4@example.org', usageSince: null } })).json();
   assert.equal(m2.member.quotaPct, null);
+
+  // One uploader always represents 100% of reported cost. A pinned share
+  // alone cannot turn that into a 250% quota reading in the absence of AGY data.
+  const waiting = await (await req('/api/board?period=today')).json();
+  assert.equal(waiting.summary.activeUsedCount, 1);
+  assert.equal(waiting.summary.overQuotaCount, 0);
+  assert.equal(waiting.summary.warnQuotaCount, 0);
+  const single = waiting.members.find(m => m.id === solo.member.id);
+  assert.equal(single.quotaPct, 40);
+  const missing = await (await req(`/api/board/member/${solo.member.id}?period=today`)).json();
+  for (const window of [single, missing.quota.period, missing.quota.today, missing.quota.weekly, missing.quota.cycle]) {
+    assert.equal(window.sharePct, 100);
+    assert.equal(window.poolUsedPct, null);
+    assert.equal(window.quotaUsedPct, null);
+    assert.equal(window.quotaStatus, 'ok');
+  }
 
   // Sync $20 each for Mem2, Mem3, Mem4 -> Total = $60 + $20 + $20 + $20 = $120
   // SoloManager share = 50% vs 40% quota (125% -> warn); Mem2/3/4 share = 16.7% vs 20% quota (83.5% -> ok)
@@ -1148,6 +1165,7 @@ test('Custom date range & yesterday window: filters both lower and upper bounds 
   assert.equal(custom.window.days, 3);
   assert.equal(custom.summary.totalUsd, 9);
   assert.equal(custom.dailyTrend.length, 3);
+  assert.equal(custom.tokenSpeedPrediction.tokensPerSecond, null, 'historical views must not display current usage speed');
 
   // 3. Member detail and CSV export respect custom from..to range
   const detail = await (await req(`/api/board/member/${created.member.id}?period=custom&from=2026-11-27&to=2026-11-28`)).json();
@@ -1234,7 +1252,7 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
     body: {
       account: fixtureAccount(created),
       deviceId: 'dev_macbook_abcd',
-      client: { kind: 'cli', version: '0.3.1', platform: 'macOS' },
+      client: { kind: 'cli', version: '0.3.1', platform: 'macOS', commitHash: 'AB'.repeat(20) },
       buckets: [
         {
           hourMs: Date.UTC(2026, 10, 30, 7, 0, 0),
@@ -1261,7 +1279,7 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
     body: {
       account: fixtureAccount(created),
       deviceId: 'dev_winpc_9876',
-      client: { kind: 'extension', version: '0.3.1', platform: 'win32' },
+      client: { kind: 'extension', version: '0.3.1', platform: 'win32', commitHash: '<script>bad()</script>' },
       buckets: [],
     },
   });
@@ -1277,6 +1295,8 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   assert.equal(macDev.lastCountry, 'US');
   assert.equal(macDev.platform, 'macOS');
   assert.equal(macDev.clientVersion, '0.3.1');
+  assert.equal(macDev.clientCommitHash, 'ab'.repeat(20));
+  assert.equal(winDev.clientCommitHash, null);
   assert.equal(winDev.lastIp, '2001:db8:85a3::8a2e:370:7334');
   assert.equal(winDev.lastCountry, 'JP');
   assert.equal(winDev.platform, 'Windows');
@@ -1293,6 +1313,9 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   assert.equal(pubRow.isNewDevice, true);
   assert.equal(pubRow.lastCity, '');
   assert.equal(pubRow.recentDevices.length, 2);
+  assert.equal(pubRow.recentDevices.find(d => d.tag === '#abcd').clientCommitHash, 'ab'.repeat(20));
+  assert.equal(pubRow.recentDevices.find(d => d.tag === '#9876').clientCommitHash, null);
+  assert.doesNotMatch(boardStr, /bad\(\)/);
   assert.ok(['macOS', 'Windows'].includes(pubRow.lastPlatform));
   assert.ok(['203.0.*.*', '2001:db8:*:*'].includes(pubRow.lastMaskedIp));
 
@@ -1306,6 +1329,8 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   const pubMac = detail.devices.find((d) => d.deviceTag === '#abcd');
   const pubWin = detail.devices.find((d) => d.deviceTag === '#9876');
   assert.equal(pubMac.deviceId, '#abcd');
+  assert.equal(pubMac.clientCommitHash, 'ab'.repeat(20));
+  assert.equal(pubWin.clientCommitHash, null);
   assert.equal(pubMac.maskedIp, '203.0.*.*');
   assert.equal(pubMac.country, 'US');
   assert.equal(pubMac.platform, 'macOS');
@@ -1327,6 +1352,17 @@ test('device & IP telemetry: masks IP by default on board and detail, and honors
   const detailOpen = await (await req(`/api/board/member/${created.member.id}?period=today`)).json();
   assert.equal(detailOpen.devices.find((d) => d.deviceTag === '#abcd').maskedIp, '203.0.113.42');
   assert.equal(detailOpen.devices.find((d) => d.deviceTag === '#9876').maskedIp, '2001:db8:85a3::8a2e:370:7334');
+
+  // A switch to a build without Git metadata must not show the previous source revision.
+  const noRevision = await req('/api/sync', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + created.token },
+    body: { account: fixtureAccount(created), deviceId: 'dev_macbook_abcd',
+      client: { kind: 'cli', version: '0.3.1' }, buckets: [] },
+  });
+  assert.equal(noRevision.status, 200);
+  const updated = await (await req('/api/board?period=today')).json();
+  assert.equal(updated.members[0].lastClientCommitHash, null);
+  assert.ok(updated.members[0].recentDevices.every(d => d.clientCommitHash === null));
 
   // 4. Deleting member cleans up member_devices rows
   const delRes = await req(`/api/admin/members/${created.member.id}`, { method: 'DELETE', headers: adminHeaders });
@@ -3975,6 +4011,68 @@ test('quota sync accuracy v0.6.50: verified member snapshot survives later misma
   db.close();
 });
 
+test('weekly pools stay independent while waiting for a peer, missing usage or a fresh balance', async () => {
+  const { computeSubscriptionQuotaAllocation } = await import('../packages/server-core/src/stats/quota-reconcile.mjs');
+  const { renderScriptCore } = await import('../packages/server-core/src/ui/script-core.mjs');
+  const { SCRIPT_BOARD } = await import('../packages/server-core/src/ui/script-board.mjs');
+  const now = Date.UTC(2026, 11, 25, 11, 30);
+  const membersRaw = [{ id: 'a', name: 'Alice', quota_pct: 75 }, { id: 'b', name: 'Bob', quota_pct: 25 }];
+  const masterSubscriptionQuota = {
+    configured: true, observedAt: now, source: 'agy-usage',
+    gemini: { weeklyPct: 80 }, thirdParty: { weeklyPct: 75 },
+  };
+  const buckets = membersRaw.map(({ id }, i) => ({
+    member_id: id, device_id: id, bucket_hour_ms: now - 1_800_000, steps: 10, source: 'cli',
+    model: i ? 'Gemini 4 Carbon' : 'Gemini 4 Neon', input_tokens: i ? 7_500_000 : 10_000_000,
+  }));
+  const devices = membersRaw.map(({ id }, i) => ({ member_id: id, device_id: id, through_at: now - i * 60_000 }));
+  const allocate = () => computeSubscriptionQuotaAllocation({
+    membersRaw, quotasMap: resolveFamilyQuotas(membersRaw), masterSubscriptionQuota, devices, buckets, now,
+  }).byMemberId;
+  const rows = {};
+  const ui = vm.createContext({
+    URLSearchParams, location: {}, navigator: { language: 'zh' }, localStorage: { getItem: () => '' },
+    document: { documentElement: { dataset: {} }, getElementById: id => id === 'memberRows' ? rows : null,
+      querySelectorAll: () => [], addEventListener() {} },
+  });
+  vm.runInContext(renderScriptCore() + '\n' + SCRIPT_BOARD, ui);
+  const render = alloc => {
+    ui.board = { summary: { quotaMode: 'subscription' }, members: membersRaw.map(({ id, name }) => {
+      const m = alloc.get(id);
+      return { id, name, quotaPct: m.quotaPct, quotaStatus: m.quotaStatus, quotaProvisional: m.provisional,
+        subscriptionUsage: m, sharePct: 50, usedUsd: 30, steps: 10 };
+    }) };
+    return vm.runInContext("lastBoardData = board; renderMemberRows(board); buildQuotaTipHtml('a')", ui);
+  };
+  const lag = allocate();
+  assert.equal(lag.get('a').gemini.provisional, true);
+  assert.equal(lag.get('a').thirdParty.pendingReason, 'coverage');
+  assert.match(render(lag), /待 Bob 同步/);
+  devices[1].through_at = now;
+  const ready = allocate();
+  assert.deepEqual([...ready.values()].map(m => m.gemini.memberPoolPct), [5, 15]);
+  for (const m of ready.values()) {
+    assert.equal(m.gemini.provisional, false);
+    assert.equal(m.quotaStatus, 'pending');
+    assert.equal(m.thirdParty.pendingReason, 'no-matching-usage');
+    assert.equal(m.thirdParty.memberPoolPct, null);
+  }
+  const tip = render(ready);
+  assert.match(tip, /Claude\/GPT.*缺少用量记录/);
+  assert.match(rows.innerHTML, /Gemini.*>5%<.*Claude\/GPT.*待核对.*Gemini.*>15%<.*Claude\/GPT.*待核对/);
+  assert.doesNotMatch(rows.innerHTML, /个人份额待核对/);
+  buckets.push({ ...buckets[0], model: 'Claude Opus 5.5' });
+  const backfilled = allocate();
+  assert.deepEqual([...backfilled.values()].map(m => [m.gemini.memberPoolPct, m.thirdParty.memberPoolPct]), [[5, 25], [15, 0]]);
+  assert.doesNotMatch(render(backfilled), /待核对|缺少用量记录/);
+  masterSubscriptionQuota.windowStale = { '3p-weekly': true };
+  assert.match(render(allocate()), /额度读数已过期/);
+  masterSubscriptionQuota.windowStale = {};
+  masterSubscriptionQuota.windowVerified = { 'gemini-weekly': false };
+  assert.match(render(allocate()), /额度来源待核验/);
+  assert.match(rows.innerHTML, /Claude\/GPT.*>25%</);
+});
+
 test('over-quota lock policy v0.6.51: 3-tier policy, auto-lock with manager/provisional safety, manual lock/unlock, status API, and lock.bypassed alert', async () => {
   const { sha256Hex } = await import('../packages/server-core/src/crypto.mjs');
   const db = createSqliteAdapter(':memory:');
@@ -4568,7 +4666,7 @@ test('device_version_state migration preserves newer recovered devices and UI su
 
   const singleEn = runRender('en', [{ suffix: 'bbbb', version: '0.6.50', minVersion: '0.6.54', status: 'blocked', blockedAt: t2, observedAt: t2 }], true);
   assert.match(singleEn, /1 device needs updating/);
-  assert.match(singleEn, /class="btn btn-sm" data-recovery-copy="agy-family update"/);
+  assert.match(singleEn, /class="btn btn-sm" data-recovery-copy="agy-family sync --update"/);
   assert.match(singleEn, /ver-rec-card is-blocked/);
   assert.match(singleEn, /ver-rec-ver-row/);
   assert.match(singleEn, /ver-rec-actions/);
@@ -4696,7 +4794,7 @@ test('subscription quota exact 100% boundary is warn (at limit) rather than over
   assert.match(html, /\.meter-pool-row\s*\{/);
   assert.match(html, /\.meter-val-tag\s*\{/);
   assert.match(html, /renderSubPoolBar\('Gemini'/);
-  assert.match(html, /renderSubPoolBar\('Claude'/);
+  assert.match(html, /renderSubPoolBar\('Claude\/GPT'/);
   assert.match(html, /人已满额/);
   assert.match(html, /正常/);
   assert.match(html, /组内占比/);
@@ -9153,6 +9251,9 @@ test('Issue #50: decoupled model quota multipliers prevent Carbon 3x burn from i
   assert.match(uiHtml, /data-pact="reset-price"/);
   assert.match(uiHtml, /data-pact="reset-mult"/);
   assert.match(uiHtml, /id="pricingUnitCaption"/);
+  assert.match(uiHtml, /分摊估算 /);
+  assert.match(uiHtml, /Est\. weight /);
+  assert.doesNotMatch(uiHtml, /订阅池额度扣费倍率/);
 });
 
 test('reconcileFamilySubscriptionQuota: fresh same-window observation within 2% jitter refreshes staleness without raising low-water pct', async () => {

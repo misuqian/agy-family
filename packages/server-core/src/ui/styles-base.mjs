@@ -1636,12 +1636,8 @@ export const STYLES_BASE = `  :root {
     text-align: right;
     margin-left: auto;
   }
-  #heroTokenRate {
-    font-size: 11px;
-    line-height: 1.35;
-    text-align: right;
-    margin-left: auto;
-  }
+  #heroTokenRate { font-size: 11px; cursor: help; word-break: keep-all; text-wrap: balance; }
+  #heroTokenRate:empty { display: none; }
   #kpiMasterMeta {
     display: inline-flex;
     align-items: center;
@@ -1710,6 +1706,8 @@ export const STYLES_BASE = `  :root {
     border: 1px solid var(--hairline);
     font-weight: 500;
   }
+  .commit-hash { gap: 4px; cursor: copy; vertical-align: middle; }
+  .commit-hash:hover, .commit-hash:focus-visible { color: var(--primary); border-color: currentColor; }
   .ntag-me { background: rgba(245, 78, 0, 0.12); color: var(--primary); }
 
   /* Row 2: Two-Pane Workspace Grid (Left Member Ledger + Right Telemetry Stack) */
@@ -1967,6 +1965,7 @@ export const STYLES_BASE = `  :root {
   }
   .meter-fill { height: 100%; border-radius: var(--r-pill); transition: width 0.2s ease; }
   .meter-fill.ok { background: var(--good); }
+  .meter-fill.share { background: var(--muted); }
   .meter-fill.warn { background: var(--warn); }
   .meter-fill.over { background: var(--danger); }
   .meter-pool-head {

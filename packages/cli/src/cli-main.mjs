@@ -40,7 +40,8 @@ import {
   upsertMasterConfig,
   withQuotaCacheLock,
 } from '../../core/src/index.mjs';
-import { requestQuota } from './quota-refresh.mjs';
+import { hasFreshWeeklyQuota, requestQuota } from './quota-refresh.mjs';
+import { readSourceCommit, updateSourceCheckout } from './source-commit.mjs';
 import { accountAt, checkActiveAccount, readAccountWindows } from '../../core/src/account-windows.mjs';
 import { REPOSITORY_URL } from '../../core/src/invite.mjs';
 import { QUOTA_STALE_MS, QUOTA_WINDOWS } from '../../core/src/quota-windows.mjs';
@@ -314,15 +315,16 @@ Overview & Quick Access:
 Join a Family Group (Member — supports multiple bound family groups on one device):
   agy-family join <agyfam://join?...> [--force]
                                                 Join a Google Family Group board and start local database sync (distinct bound emails coexist automatically)
-  agy-family sync [--group <name|index>] [--dry-run] [--watch] [--full] [--refresh-quota] [--no-probe] [--trust-hosted] [--quiet]
+  agy-family sync [--group <name|index>] [--update] [--dry-run] [--watch] [--full] [--refresh-quota] [--no-probe] [--trust-hosted] [--quiet]
                                                 Sync usage and cached quota. --refresh-quota requests a verified live reading once
+                                                --update fast-forwards the agy-family checkout before syncing
   agy-family trust-hosted [on|off|status] [--group <name|index>]
                                                 Opt in/out of unverified hosted stores (Orca/T3/ACP) under bound-account mode (enable only if Orca uses your family account exclusively)
   agy-family status [--period today|7d|cycle|30d] [--group <name|index>] [--url <url>] [--view-key <key>]
                                                 View your quota progress and family leaderboard
   agy-family audit [group]                      Inspect the exact last transmitted JSON payload
   agy-family pricing [sync]                     View or sync 3-tier model pricing cache (models.dev / litellm)
-  agy-family update [--server]                  Update CLI from misuqian/agy-family (--server also upgrades cloud board)
+  agy-family update [--server]                  For packaged installs only. Source checkouts use sync --update
   agy-family leave [group|--all]                Disconnect one or all joined family groups and delete local invite token(s)
   agy-family uninstall                          Remove local agy-family state and credentials
 
@@ -397,7 +399,7 @@ function formatMasterQuotaLine(mq) {
   const tier = mq.planTier ? ` (${mq.planTier})` : '';
   const g = mq.gemini || {};
   const tp = mq.thirdParty || {};
-  return `Master${tier}: Gemini 5h ${fmtSlot(g.fiveHourPct, g.fiveHourResetAt)} · wk ${fmtSlot(g.weeklyPct, g.weeklyResetAt)} | Claude 5h ${fmtSlot(tp.fiveHourPct, tp.fiveHourResetAt)} · wk ${fmtSlot(tp.weeklyPct, tp.weeklyResetAt)}`;
+  return `Master${tier}: Gemini 5h ${fmtSlot(g.fiveHourPct, g.fiveHourResetAt)} · wk ${fmtSlot(g.weeklyPct, g.weeklyResetAt)} | Claude/GPT 5h ${fmtSlot(tp.fiveHourPct, tp.fiveHourResetAt)} · wk ${fmtSlot(tp.weeklyPct, tp.weeklyResetAt)}`;
 }
 
 function safeNormUrl(rawUrl) {
@@ -698,6 +700,7 @@ async function uploadUsage({
   home = homedir(),
   noProbe = false,
   forceQuota = false,
+  initialJoin = false,
   automatic = false,
   requests,
   trustHosted = false,
@@ -726,7 +729,8 @@ async function uploadUsage({
   let probe;
   if (!dryRun && !noProbe && cfg.url && cfg.token) {
     const key = normalizeSha256Hex(cfg.expectedEmailHash);
-    if (forceQuota && key && accountObservation.current?.status === 'observed' && accountObservation.current.emailHash === key) {
+    const matched = key && accountObservation.current?.status === 'observed' && accountObservation.current.emailHash === key;
+    if (matched && (forceQuota || (initialJoin && !hasFreshWeeklyQuota({ home, expectedEmailHash: key })))) {
       probe = await requestQuota({ home, expectedEmailHash: key, automatic: false, explicit: true, requests, quiet });
     }
   }
@@ -745,6 +749,7 @@ async function uploadUsage({
     deviceId,
     clientKind: 'cli',
     clientVersion: CLI_VERSION,
+    clientCommitHash: readSourceCommit(PACKAGE_ROOT),
     home,
     fileCache: cache,
     syncedHashes: prevHashes,
@@ -883,10 +888,11 @@ async function uploadUsage({
     const isWebOnlyZero = isZeroQuota && !hasOtherEnabledPool;
     // Subscription mode reports the limiting weekly pool's share; name it when known.
     const poolTag = m.quotaMode === 'subscription' && m.limitingQuotaPool
-      ? (m.limitingQuotaPool === 'thirdParty' ? ' Claude' : ' Gemini')
+      ? (m.limitingQuotaPool === 'thirdParty' ? ' Claude/GPT' : ' Gemini')
       : '';
-    const quotaSummary = m.quotaStatus === 'pending' ? 'Personal share pending reconciliation' :
-      allPoolsUnlimited
+    const quotaSummary = m.quotaStatus === 'pending'
+      ? `Weekly share pending${poolTag ? ' for' + poolTag : ''} (see agy-family status)`
+      : allPoolsUnlimited
         ? `Unlimited weekly quota (today ref $${Number(m.dailyUsedUsd || 0).toFixed(2)})`
         : isZeroQuota
           ? (m.quotaMode === 'subscription'
@@ -894,7 +900,7 @@ async function uploadUsage({
               : `0% quota share (web-only) · share ${m.sharePct ?? 0}% (ref $${Number(m.dailyUsedUsd || 0).toFixed(2)})`)
           : m.quotaMode === 'subscription'
             ? `Estimated${poolTag} weekly limit used ${m.quotaUsedPct ?? 0}% (pool ${m.poolUsedPct ?? 0}% / quota ${m.quotaPct ?? 100}% · today ref $${Number(m.dailyUsedUsd || 0).toFixed(2)})`
-            : `Today share ${m.sharePct ?? 0}% (quota ${m.quotaPct ?? 100}% · ref $${Number(m.dailyUsedUsd || 0).toFixed(2)})`;
+            : `Today reported cost share ${m.sharePct ?? 0}% (assigned ${m.quotaPct ?? 100}% · ref $${Number(m.dailyUsedUsd || 0).toFixed(2)})`;
     console.log(
       `${logPrefix}✓ Synced ${res.acceptedBuckets}/${stats.totalBuckets} buckets (${payload.syncMode}) as "${m.name || cfg.memberName || 'member'}"${acctNote} · ${quotaSummary}`,
     );
@@ -920,7 +926,7 @@ async function uploadUsage({
   return res;
 }
 
-async function performJoin({ rawInvite, force = false }) {
+async function performJoin({ rawInvite, force = false, requests }) {
   let next;
   try {
     next = await joinFamilyBoard(rawInvite, { forceReplace: force });
@@ -958,7 +964,7 @@ async function performJoin({ rawInvite, force = false }) {
     console.warn(`! Hook installation failed (${error?.message || error}). Run "agy-family hook install" to retry.`);
   }
 
-  await runSyncOnce({ cfg: next, dryRun: false, fullSync: true });
+  await runSyncOnce({ cfg: next, dryRun: false, fullSync: true, initialJoin: true, requests });
   return next;
 }
 
@@ -974,6 +980,7 @@ async function bindMasterAccountLocally({
   hostId = '',
   force = false,
   probeLive = true,
+  requests,
   initialSnapshot = null,
 } = {}) {
   const cleanAddr = String(emailAddress || '').trim().toLowerCase();
@@ -1115,7 +1122,7 @@ async function bindMasterAccountLocally({
     // and again before commit. An HTTP request already emitted on the wire cannot be recalled.
     console.log('ℹ Verifying binding change against target board before updating local bindings...');
     const probe = probeLive
-      ? await requestQuota({ home, expectedEmailHash: resolvedHash, automatic: false, explicit: true, quiet: false })
+      ? await requestQuota({ home, expectedEmailHash: resolvedHash, automatic: false, explicit: true, quiet: false, requests })
       : null;
     const quota = readLocalActiveEmailHint({ home })?.emailHash === resolvedHash
       ? extractLocalSubscriptionQuota({ home, masterConfig: plan.entry }) : null;
@@ -1204,6 +1211,7 @@ async function bindMasterAccountLocally({
       adminKeyOverride: targetKey,
       explicitAdminKey,
       refresh: true,
+      requests,
     });
     if (!syncRes) {
       console.log('ℹ Binding saved. Retry with "agy-family master sync" or sync a verified family member.');
@@ -1402,6 +1410,28 @@ async function main() {
     const groupSelector = readSingleFlag(args, ['--group', '--host'], '--group/--host');
     const membershipIdSelector = readSingleFlag(args, ['--membership-id'], '--membership-id');
     const memberOnly = args.includes('--member-only') || Boolean(membershipIdSelector);
+    if (args.includes('--update')) {
+      if (dryRun || process.env.AGY_FAMILY_HOOK_CHILD === '1') throw new Error('--update 不能用于预览或 Hook 上报。');
+      let update;
+      try {
+        update = updateSourceCheckout(PACKAGE_ROOT);
+      } catch (error) {
+        console.warn('! 未更新源码，继续使用本地版本同步。' + error.message);
+        process.exitCode = 1;
+      }
+      if (update && update.before !== update.after) {
+        if (!quiet) console.log('✓ agy-family ' + update.before.slice(0, 7) + ' → ' + update.after.slice(0, 7));
+        // Modules are already loaded in this process. Run the updated CLI once
+        // with all remaining sync options, including any requested quota refresh.
+        const child = spawnSync(process.execPath, [THIS_CLI_PATH, ...args.filter(a => a !== '--update')], {
+          stdio: 'inherit', windowsHide: true,
+        });
+        if (child.error) throw new Error('源码已更新，启动新版本失败，请重新运行 agy-family sync。');
+        process.exitCode = child.status ?? 1;
+        return;
+      }
+      if (update && !quiet) console.log('✓ agy-family 已是最新提交 ' + update.after.slice(0, 7));
+    }
     const daysIdx = args.indexOf('--days');
     const lookbackDays = daysIdx >= 0 ? Number(args[daysIdx + 1]) || 31 : 31;
     if (args.includes('--interval') && !quiet) {
@@ -1914,7 +1944,7 @@ async function main() {
     console.log('\n⚙ 本地状态:');
     const accountState = readAccountWindows();
     console.log(`   账号检查 : ${accountState.lastCheckedAt ? new Date(accountState.lastCheckedAt).toLocaleString() : '尚未检查'} · ${accountState.windows.length} 个连续区间`);
-    console.log(`   额度读取 : 仅允许执行 agy usage`);
+    console.log(`   额度读取 : 优先 agy usage --json，格式不可用时回退 agy usage`);
     console.log('\n快捷命令:');
     if (hostInfos.length > 1) {
       console.log('   切换默认家庭组 : agy-family host use <组名或序号>');
@@ -2068,7 +2098,7 @@ async function main() {
       s.quotaMode === 'pool'
         ? `Pool Used ${s.poolUsedPct ?? 0}% (${Number(s.poolTotalCredits || 0).toLocaleString()} Credits · ref $${Number(s.totalUsd || 0).toFixed(2)})`
         : s.quotaMode === 'subscription'
-          ? `Weekly Quota Used ${s.poolUsedPct ?? 0}% · Ref $${Number(s.totalUsd || 0).toFixed(2)}`
+          ? `Most-used weekly pool ${s.poolUsedPct ?? 0}% · Ref $${Number(s.totalUsd || 0).toFixed(2)}`
           : `Ref $${Number(s.totalUsd || 0).toFixed(2)}`;
     console.log(
       `${sanitizeCliText(board.boardTitle, 60)} (${sanitizeCliText(board.period, 20)}) — Online ${s.onlineCount}/${s.memberCount} (limit ${s.maxMembers || 6}) · ${headerExtra}`,
@@ -2085,13 +2115,11 @@ async function main() {
     for (const m of board.members || []) {
       const role = m.role === 'manager' ? ' [Master]' : '';
       const qStatus = m.quotaStatus || 'ok';
-      const flag = qStatus === 'pending'
-        ? ' [PERSONAL SHARE PENDING]'
-        : qStatus === 'over'
-          ? (m.quotaProvisional ? ' [OVER SHARE · EST]' : ' [OVER SHARE]')
-          : qStatus === 'warn'
-            ? (m.quotaProvisional ? ' [ABOVE SHARE · EST]' : ' [ABOVE SHARE]')
-            : '';
+      const flag = qStatus === 'over'
+        ? (m.quotaProvisional ? ' [OVER SHARE · EST]' : ' [OVER SHARE]')
+        : qStatus === 'warn'
+          ? (m.quotaProvisional ? ' [ABOVE SHARE · EST]' : ' [ABOVE SHARE]')
+          : '';
       const acctFlag =
         m.accountStatus === 'mismatch'
           ? ' [non-family paused]'
@@ -2104,17 +2132,19 @@ async function main() {
       const cP = su?.thirdParty?.available ? su.thirdParty : null;
       let quotaRaw = `quota ${Number(m.quotaPct ?? 100).toFixed(1)}%`;
       if (gP || cP) {
-        const availPools = [gP, cP].filter(Boolean);
-        if (availPools.every((p) => p.unlimited)) {
-          quotaRaw = 'quota ∞';
-        } else if (gP && cP && (gP.unlimited || cP.unlimited || gP.quotaPct !== cP.quotaPct)) {
-          const fmtP = (p) => (p.unlimited ? '∞' : `${Number(p.quotaPct ?? 0)}%`);
-          quotaRaw = `quota G ${fmtP(gP)}/C ${fmtP(cP)}`;
-        }
+        const weekly = (name, pool) => {
+          if (!pool) return '';
+          const used = pool.status === 'pending' || pool.memberPoolPct == null ? 'pending' : '≈' + Number(pool.memberPoolPct) + '%';
+          const limit = pool.unlimited ? '∞' : Number(pool.quotaPct ?? m.quotaPct ?? 100) + '%';
+          return name + ' ' + used + ' / ' + limit;
+        };
+        quotaRaw = 'weekly ' + [weekly('Gemini', gP), weekly('Claude/GPT', cP)].filter(Boolean).join(' · ');
+      } else if (qStatus === 'pending') {
+        quotaRaw += ' (pending)';
       }
       const quotaStr = quotaRaw.padEnd(13);
       console.log(
-        `  ${(sanitizeCliText(m.name, 40) + role).padEnd(18)} ${shareStr} of reported usage (${Number(m.usedTokens || 0)} tokens · ${Number(m.steps || 0)} steps · ${quotaStr} · ref $${Number(m.usedUsd || 0).toFixed(2)})  ${m.online ? 'online' : 'offline'}${acctFlag}${flag}`,
+        `  ${(sanitizeCliText(m.name, 40) + role).padEnd(18)} ${shareStr} of reported cost (${Number(m.usedTokens || 0)} tokens · ${Number(m.steps || 0)} steps · ${quotaStr} · ref $${Number(m.usedUsd || 0).toFixed(2)})  ${m.online ? 'online' : 'offline'}${acctFlag}${flag}`,
       );
       for (const dev of m.recentDevices || []) {
         console.log(`    ${sanitizeCliText(dev.tag, 12)} · usage synced through ${dev.usageThroughAt ? new Date(dev.usageThroughAt).toLocaleString() : 'unknown'}`);
@@ -2281,7 +2311,7 @@ async function main() {
 
     if (existsSync(join(dirname(THIS_CLI_PATH), '..', '..', '..', '.git'))) {
       writeUpdateResult({ ok: false, reason: 'git-checkout' });
-      console.error('请在本地源码目录更新：git pull --ff-only && npm install -g .');
+      console.error('源码安装请运行 agy-family sync --update。');
       if (alsoDeploy) console.error('更新后运行 agy-family deploy。');
       process.exitCode = 2;
       return;
@@ -2546,6 +2576,8 @@ async function main() {
 
     let createdManager = null;
     if (joinSelf) {
+      // The first join and optional manager binding share a single quota attempt.
+      const requests = new Map();
       const existingJoined = readClientMemberships().memberships.find((m) => sameBoardUrl(m.url, res.url)) || null;
       if (existingJoined?.token) {
         console.log(`\n✓ This device is already joined to ${res.url} as "${existingJoined.memberName || 'member'}".`);
@@ -2576,7 +2608,7 @@ async function main() {
           });
           createdManager = created.member || null;
           console.log(`\n✓ Created Family Manager "${created.member?.name || selfName}" — joining this device now...`);
-          const joinedMgr = await performJoin({ rawInvite: created.inviteUri });
+          const joinedMgr = await performJoin({ rawInvite: created.inviteUri, requests });
           if (!joinedMgr) bindMasterAfter = false;
         }
       }
@@ -2602,6 +2634,7 @@ async function main() {
           targetKey: res.adminKey,
           hostId: res.id || '',
           probeLive: true,
+          requests,
         });
       }
     }
@@ -3216,7 +3249,7 @@ async function main() {
       : null;
     const expectedEmailHash = normalizeSha256Hex(mCfg?.emailHash || member?.expectedEmailHash);
     console.log('Subscription Quota Status:');
-    console.log('  Quota command  : agy usage');
+    console.log('  Quota command  : agy usage --json (text fallback: agy usage)');
     console.log(`  Account check  : ${localNow ? `${localNow.maskedEmail} · ${localNow.source}` : '尚未执行 agy login --status'}`);
     if (mCfg) {
       console.log(`  Bound Account  : ${formatMasterBindingLabel(mCfg, allMasters)}`);
@@ -3242,7 +3275,7 @@ async function main() {
             continue;
           }
           const age = Date.now() - b.observedAt > QUOTA_STALE_MS ? ' · stale' : '';
-          console.log(label + Math.round(b.remainingFraction * 100) + '% · ' + b.source +
+          console.log(label + Math.round(b.remainingFraction * 1000) / 10 + '% · ' + b.source +
             ' · ' + new Date(b.observedAt).toISOString() + age);
         }
       }

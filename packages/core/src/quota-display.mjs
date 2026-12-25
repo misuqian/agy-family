@@ -1,7 +1,7 @@
 // Self-contained for the CLI, /family and the dashboard's inline script.
 export function formatPendingWindow(window, lang = 'zh') {
   const zh = lang === 'zh';
-  const family = String(window.pool).startsWith('gemini') ? 'Gemini' : 'Claude';
+  const family = String(window.pool).startsWith('gemini') ? 'Gemini' : 'Claude/GPT';
   const period = String(window.pool).endsWith('weekly') ? (zh ? '周' : 'weekly') : '5h';
   const remainder = Number(window.remainingPct) + '%';
   if (window.reason === 'stale-quota' || window.reason === 'unverified-quota') {

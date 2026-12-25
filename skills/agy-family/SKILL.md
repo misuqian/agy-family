@@ -5,7 +5,7 @@ description: Install, deploy or operate the misuqian/agy-family dashboard. Use f
 
 # agy-family operations
 
-Use Node.js 22.13 or later. Keep invitations, bearer tokens, admin keys and private account logs out of chat and logs. Use only `agy login --status` for account identity and `agy usage` for live quota. Do not read AGY credential files or set up an additional login.
+Use Node.js 22.13 or later. Keep invitations, bearer tokens, admin keys and private account logs out of chat and logs. Use only `agy login --status` for account identity and prefer `agy usage --json` for live quota. Fall back once to `agy usage` only when JSON is unavailable. Respect rate limits, permissions and timeouts. Do not read AGY credential files or set up an additional login.
 
 ## Install from this repository
 
@@ -15,7 +15,7 @@ cd agy-family
 npm install -g .
 ```
 
-In an existing checkout, install from the repository root. To update a clean checkout use `git pull --ff-only` then `npm install -g .`. Check the installed hooks with `agy-family hook status`.
+In an existing checkout, install from the repository root. To explicitly update and sync a clean source checkout run `agy-family sync --update`. For older versions use `git pull --ff-only` then `npm install -g .`. Ordinary syncs and hooks never update the checkout. Check the installed hooks with `agy-family hook status`.
 
 ## Family manager
 

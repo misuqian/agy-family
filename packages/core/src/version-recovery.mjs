@@ -7,5 +7,5 @@ export function safeVersion(value) {
 export function manualRecoveryGuide(rawMinimum) {
   const minimum = safeVersion(rawMinimum);
   return '同步因版本要求暂停。' + (minimum ? '家庭最低版本 v' + minimum + '。' : '') +
-    '请在目标设备运行 agy-family --version 核对版本，确认后运行 agy-family update。再次检查版本，然后运行 agy-family sync 验证恢复。';
+    '请在目标设备运行 agy-family --version 核对版本，确认后运行 agy-family sync --update。旧版不支持该参数时，在原源码目录执行 git pull --ff-only 和 npm install -g .，再运行 agy-family sync。';
 }

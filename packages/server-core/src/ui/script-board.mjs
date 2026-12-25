@@ -8,10 +8,42 @@ export const SCRIPT_BOARD = `function fmtRateShort(r) {
   };
   return '$' + fmtN(r.input) + '/$' + fmtN(r.output) + '/$' + fmtN(r.cacheRead);
 }
+
 function fmtQuotaMult(m) {
   const v = Number(m);
   if (!Number.isFinite(v) || v <= 0) return '1×';
   return (Math.round(v * 100) / 100) + '×';
+}
+
+function weeklyPendingText(pool, includeMembers = false) {
+  const zh = lang === 'zh';
+  if (pool.pendingReason === 'stale-quota') return zh ? '额度读数已过期，需刷新' : 'Quota reading is stale. Refresh it.';
+  if (pool.pendingReason === 'unverified-quota') return zh ? '额度来源待核验' : 'Quota source is unverified';
+  // Coverage takes precedence on the server. The same window may also have no usage at all.
+  const missing = pool.pendingReason === 'no-matching-usage' || (pool.memberPoolPct === null && pool.poolConsumedPct > 0);
+  const names = includeMembers && formatPendingMembersShort(pool.pendingMembers, 2);
+  const waiting = names ? (zh ? '待 ' + names + ' 同步' : 'Awaiting ' + names) : '';
+  if (missing) {
+    return [zh ? '当前周池缺少用量记录' : 'No reported usage for this weekly pool', waiting].filter(Boolean).join(' · ');
+  }
+  if (pool.pendingReason === 'unattributed') return zh ? '尚有消耗无法归属成员' : 'Some usage remains unattributed';
+  return waiting || (zh ? '等待成员同步用量' : 'Awaiting member usage');
+}
+
+function showWeeklyPools(gemini, thirdParty, zeroQuota) {
+  // The limiting pool can have a zero allocation even when the other pool has a positive share.
+  return [gemini, thirdParty].some(p => p && (!zeroQuota || p.unlimited || p.quotaPct > 0));
+}
+
+function quotaWeightBadge(rate, subscription) {
+  const multiplier = Number(rate?.quotaMultiplier);
+  if (!subscription || !Number.isFinite(multiplier) || multiplier <= 0 || Math.abs(multiplier - 1) < 1e-6) return '';
+  const custom = rate.quotaMultiplierSource === 'custom';
+  const tip = lang === 'zh'
+    ? (custom ? '管理员设置' : '项目内置估算') + '。按 API 参考费用 × ' + multiplier + ' 分摊家庭周池，参考费用和官方余额保持原值。'
+    : (custom ? 'Set by the manager.' : 'Built-in estimate.') + ' Weekly share uses API reference cost × ' + multiplier + '. Reference costs and official balances stay unchanged.';
+  return ' <span class="ntag ntag-warn" title="' + esc(tip) + '">' +
+    esc((lang === 'zh' ? '分摊估算 ' : 'Est. weight ') + fmtQuotaMult(multiplier)) + '</span>';
 }
 
 const seenHostedSources = new Set();
@@ -384,6 +416,7 @@ async function loadMemberDetail(memberId, opts) {
             '<span class="detail-pool-title">' + esc(lbl) + '</span>' +
             '<span class="detail-prov-tag">' + esc(lang === 'zh' ? '份额待核对' : 'Share pending') + '</span>' +
           '</div>' +
+          '<div class="detail-pool-meta">' + esc(weeklyPendingText(poolObj, true)) + '</div>' +
         '</div>';
       }
       const usedPool = Number(poolObj.memberPoolPct) || 0;
@@ -422,7 +455,7 @@ async function loadMemberDetail(memberId, opts) {
       } else if (st !== 'over' && relPct >= 100) {
         subLeft = lang === 'zh' ? '已用满个人限额 100%' : 'Personal limit 100%';
       } else {
-        subLeft = lang === 'zh' ? '个人限额 ' + relPct + '%' : relPct + '% of limit';
+        subLeft = lang === 'zh' ? '个人限额已用 ' + relPct + '%' : relPct + '% of limit';
       }
       const resetTxt = cd ? (lang === 'zh' ? cd + ' 后重置' : 'resets ' + cd) : '';
       const poolPendingArr = Array.isArray(poolObj.pendingMembers) ? poolObj.pendingMembers.filter(Boolean) : [];
@@ -478,13 +511,13 @@ async function loadMemberDetail(memberId, opts) {
 
     const shareWinItem = (lbl, winObj, usedUsd) => {
       const w = winObj || {};
-      const st = isSubMode ? 'ok' : (w.quotaStatus || 'ok');
-      const barPct = Math.min(100, isSubMode ? (Number(w.sharePct) || 0) : (Number(w.quotaUsedPct) || 0));
+      // The history describes reported costs. Only an explicit credit pool
+      // compares these historical rows with a quota.
+      const st = isPoolMode ? (w.quotaStatus || 'ok') : 'share';
+      const barPct = Math.min(100, Number(isPoolMode ? w.quotaUsedPct : w.sharePct) || 0);
       const rightTxt = isPoolMode
         ? '<strong style="color:var(--ink)">' + (w.poolUsedPct || 0) + '%</strong> <span style="color:var(--muted)">/ ' + quotaPct + '% · ' + fmtUsd(usedUsd) + '</span>'
-        : isSubMode
-          ? '<strong style="color:var(--ink)">' + fmtPct(w.sharePct || 0, usedUsd) + '</strong> <span style="color:var(--muted)">· ' + fmtUsd(usedUsd) + '</span>'
-          : '<strong style="color:var(--ink)">' + fmtPct(w.sharePct || 0, usedUsd) + '</strong> <span style="color:var(--muted)">/ ' + quotaPct + '% · ' + fmtUsd(usedUsd) + '</span>';
+        : '<strong style="color:var(--ink)">' + (lang === 'zh' ? '组内 ' : 'Share ') + fmtPct(w.sharePct || 0, usedUsd) + '</strong> <span style="color:var(--muted)">· ' + fmtUsd(usedUsd) + '</span>';
       return '<div class="detail-hist-row">' +
         '<div class="detail-win-head">' +
           '<span class="detail-hist-lbl">' + esc(lbl) + '</span>' +
@@ -671,7 +704,7 @@ async function loadMemberDetail(memberId, opts) {
           const plat = dev.platform || '';
           const devKind = dev.clientKind || d.lastClientKind || '';
           const devVer = dev.clientVersion || d.lastClientVersion || '';
-          const devVerBadge = renderClientVersionTag(devKind, devVer);
+          const devVerBadge = renderClientVersionTag(devKind, devVer, dev.clientCommitHash);
           const geoTxt = dev.country ? (dev.city ? dev.country + ' · ' + dev.city : dev.country) : '';
           const netTxt = dev.maskedIp
             ? dev.maskedIp + (geoTxt ? ' (' + geoTxt + ')' : '')
@@ -704,23 +737,14 @@ async function loadMemberDetail(memberId, opts) {
     const modList = d.modelBreakdown || [];
     const modRows = modList.length
       ? '<div class="detail-model-list">' + modList.slice(0, 4).map((m, i) => {
-          const qm = m.rate && Number(m.rate.quotaMultiplier) > 0 ? Number(m.rate.quotaMultiplier) : 1;
-          const hasMult = Boolean(isSubMode && Math.abs(qm - 1) > 1e-6);
-          const multTip = lang === 'zh'
-            ? '订阅池额度扣费倍率：按 ' + fmtQuotaMult(qm) + ' API 表价计入共享周池分摊权重，不影响参考美元'
-            : 'Subscription pool quota weight: ' + fmtQuotaMult(qm) + ' API list price for pool % share (reference USD unchanged)';
-          const multTag = hasMult
-            ? ' <span class="ntag ntag-warn" title="' + esc(multTip) + '">' + esc((lang === 'zh' ? '额度 ' : 'Quota ') + fmtQuotaMult(qm)) + '</span>'
-            : '';
           const rTip = m.rate
-            ? (lang === 'zh' ? '单价 (每 1M In/Out/Cache)：' : 'Rate/1M: ') + fmtRateShort(m.rate) +
-              (hasMult ? (lang === 'zh' ? ' · 订阅额度倍率：' : ' · Quota weight: ') + fmtQuotaMult(qm) : '')
+            ? (lang === 'zh' ? '单价 (每 1M In/Out/Cache)：' : 'Rate/1M: ') + fmtRateShort(m.rate)
             : '';
           const c = CURSOR_TIMELINE_COLORS[i % CURSOR_TIMELINE_COLORS.length];
           const w = Math.max(3, Math.min(100, Number(m.sharePct) || 0));
           return '<div class="detail-model-item" title="' + esc(rTip) + '">' +
             '<div class="detail-model-head">' +
-              '<span class="model-name"><span class="dot" style="width:6px;height:6px;background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + multTag + '</span></span>' +
+              '<span class="model-name"><span class="dot" style="width:6px;height:6px;background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + quotaWeightBadge(m.rate, isSubMode) + '</span></span>' +
               '<span class="mono" style="white-space:nowrap;flex-shrink:0"><strong style="color:var(--ink)">' + fmtPct(m.sharePct, m.usd) + '</strong> <span style="color:var(--muted)">(' + fmtUsd(m.usd) + ')</span></span>' +
             '</div>' +
             '<div class="detail-model-track"><div class="detail-model-fill" style="width:' + w + '%;background:' + c + '"></div></div>' +
@@ -755,9 +779,9 @@ async function loadMemberDetail(memberId, opts) {
 
     const detailWinHtml = isSubMode && q.subscription
       ? subPoolItem(lang === 'zh' ? 'Gemini 周限额' : 'Gemini weekly', q.subscription.gemini) +
-        subPoolItem(lang === 'zh' ? 'Claude 周限额' : 'Claude weekly', q.subscription.thirdParty) +
+        subPoolItem(lang === 'zh' ? 'Claude/GPT 周限额' : 'Claude/GPT weekly', q.subscription.thirdParty) +
         '<div class="detail-hist-box">' +
-          '<div class="detail-hist-head">' + esc(lang === 'zh' ? '历史用量占比' : 'Historical usage share') + '</div>' +
+          '<div class="detail-hist-head">' + esc(lang === 'zh' ? '已上报费用占比' : 'Share of reported costs') + '</div>' +
           shareWinItem(lang === 'zh' ? '今日' : 'Today', q.today, caps.dailyUsedUsd) +
           shareWinItem(lang === 'zh' ? '近 7 天' : '7 days', q.weekly, caps.weeklyUsedUsd) +
         '</div>'
@@ -770,7 +794,7 @@ async function loadMemberDetail(memberId, opts) {
     box.innerHTML =
       '<div class="detail-grid' + (silent ? '' : ' agf-reveal') + '">' +
         '<div class="detail-col">' +
-          '<div class="detail-col-head"><h4>' + (isSubMode ? (lang === 'zh' ? '本轮限额与历史用量' : 'Quota limits & history') : (lang === 'zh' ? '多窗口占比与费用' : 'Window shares & cost')) + '</h4>' + card1Meta + '</div>' +
+          '<div class="detail-col-head"><h4>' + (isSubMode ? (lang === 'zh' ? '本轮限额与历史用量' : 'Quota limits & history') : isPoolMode ? (lang === 'zh' ? '多窗口占比与费用' : 'Window shares & cost') : (lang === 'zh' ? '已上报费用占比' : 'Share of reported costs')) + '</h4>' + card1Meta + '</div>' +
           '<div class="detail-win-list">' +
             detailWinHtml +
           '</div>' +
@@ -911,7 +935,7 @@ function renderMemberRows(d, opts) {
   const isPoolMode = d.summary?.quotaMode === 'pool';
   const isSubMode = d.summary?.quotaMode === 'subscription';
   const isLowSample = Boolean(d.summary?.isLowSampleRelative);
-  const memberCount = Number(d.summary?.memberCount) || sorted.length || 1;
+  const awaitingWeekly = !isPoolMode && !isSubMode && Number(d.summary?.activeUsedCount || 0) <= 1;
   const prevDetailCell = expandedMemberId ? document.getElementById('detail-cell-' + expandedMemberId) : null;
   const prevDetailRow = silent && prevDetailCell ? prevDetailCell.closest('tr.detail-row') : null;
   const prevExpandedHtml = expandedMemberId && !prevDetailRow
@@ -932,7 +956,7 @@ function renderMemberRows(d, opts) {
   const renderSubPoolBar = (famLabel, poolObj) => {
     if (!poolObj || !poolObj.available) return '';
     if (poolObj.status === 'pending') {
-      return '<div class="meter-pool-row">' +
+      return '<div class="meter-pool-row" title="' + esc(weeklyPendingText(poolObj, true)) + '">' +
         '<div class="meter-pool-top"><span class="meter-fam">' + esc(famLabel) + '</span><span class="meter-val zero">' + esc(lang === 'zh' ? '待核对' : 'Pending') + '</span></div>' +
         '<div class="meter-track is-compact"><div class="meter-fill ok" style="width:0%"></div></div>' +
       '</div>';
@@ -969,11 +993,9 @@ function renderMemberRows(d, opts) {
     const overMultiple = qPct > 0 ? Math.round((pUsed / qPct) * 10) / 10 : 0;
     const barW = isZeroQuota
       ? (qStatus === 'over' ? 100 : 0)
-      : memberCount <= 1 && !isPoolMode && !isSubMode
-        ? (m.usedUsd > 0 ? 100 : 0)
-        : (isPoolMode || isSubMode)
-          ? Math.min(100, qUsed)
-          : Math.min(100, m.usedUsd > 0 ? m.sharePct : 0);
+      : (isPoolMode || isSubMode)
+        ? Math.min(100, qUsed)
+        : Math.min(100, m.usedUsd > 0 ? m.sharePct : 0);
     const isExpanded = expandedMemberId === m.id;
     const isMe = Boolean(myMemberId && m.id === myMemberId);
     const roleTag = m.role === 'manager' ? '<span class="ntag ntag-gray">' + esc(t('roleManagerShort')) + '</span>' : '';
@@ -983,7 +1005,8 @@ function renderMemberRows(d, opts) {
     const tpPool = su?.thirdParty?.available ? su.thirdParty : null;
     // An unlimited pool always gets its own bar, even for 0%-share members, so its usage stays visible.
     const hasUnlimitedPool = Boolean(gPool?.unlimited || tpPool?.unlimited);
-    const hasDualPools = Boolean(isSubMode && qStatus !== 'pending' && (hasUnlimitedPool || !(isZeroQuota && qStatus !== 'over')) && (gPool || tpPool));
+    // A pending pool must not hide the other pool's available reading.
+    const hasDualPools = showWeeklyPools(gPool, tpPool, isZeroQuota && qStatus !== 'over');
     const overTagLabel = isZeroQuota
       ? t('over')
       : (isSubMode || isPoolMode) && overMultiple >= 1.5
@@ -1008,9 +1031,9 @@ function renderMemberRows(d, opts) {
       if (gSt === 'over') overFams.push('Gemini');
       else if (gSt === 'full') fullFams.push('Gemini');
       else if (gSt === 'warn') warnFams.push('Gemini');
-      if (cSt === 'over') overFams.push('Claude');
-      else if (cSt === 'full') fullFams.push('Claude');
-      else if (cSt === 'warn') warnFams.push('Claude');
+      if (cSt === 'over') overFams.push('Claude/GPT');
+      else if (cSt === 'full') fullFams.push('Claude/GPT');
+      else if (cSt === 'warn') warnFams.push('Claude/GPT');
       if (overFams.length === 2) {
         statusTag = '<span class="ntag ntag-over">' + esc(lang === 'zh' ? '双池超额' : 'Both over') + '</span>';
       } else if (overFams.length === 1) {
@@ -1109,14 +1132,14 @@ function renderMemberRows(d, opts) {
         );
       }
       if (su?.thirdParty?.available && su.thirdParty.unlimited) {
-        pushUnlimitedTip('Claude', su.thirdParty);
+        pushUnlimitedTip('Claude/GPT', su.thirdParty);
       } else if (su?.thirdParty?.available) {
         const tpPool = Number(su.thirdParty.memberPoolPct) || 0;
         const tpLim = su.thirdParty.quotaPct ?? qPct;
         const tpOver = Math.round(Math.max(0, tpPool - tpLim) * 10) / 10;
         const tpMult = tpLim > 0 ? Math.round((tpPool / tpLim) * 10) / 10 : 0;
         tipLines.push(
-          (lang === 'zh' ? 'Claude 周池：已用总池 ' : 'Claude wk: ') +
+          (lang === 'zh' ? 'Claude/GPT 周池：已用总池 ' : 'Claude/GPT wk: ') +
             tpPool + '% / ' + tpLim + '%' +
             (tpOver > 0
               ? (lang === 'zh' ? '（超额 +' + tpOver + '%，' + (tpMult >= 1.5 ? tpMult + ' 倍' : (su.thirdParty.quotaUsedPct || 0) + '%') + '）' : ' (over +' + tpOver + '%)')
@@ -1137,17 +1160,11 @@ function renderMemberRows(d, opts) {
       meterTip = overDiff > 0
         ? (lang === 'zh' ? '已消耗总池 ' + pUsed + '% / 限额 ' + qPct + '%（超额 +' + overDiff + '%）' : 'Used ' + pUsed + '% of pool / ' + qPct + '% limit (+' + overDiff + '%)')
         : (lang === 'zh' ? '已消耗总池 ' + pUsed + '% / 限额 ' + qPct + '%（达个人限额 ' + qUsed + '%）' : 'Used ' + pUsed + '% of pool / ' + qPct + '% limit (' + qUsed + '%)');
-    } else if (memberCount <= 1) {
-      meterLeft = '<span class="meter-pct mono" style="color:var(--good)">' + (lang === 'zh' ? '份额 100%' : '100%') + '</span>';
-      meterRight = '<span class="meter-cap">' + (lang === 'zh' ? '单成员独享' : 'Solo') + '</span>';
     } else {
-      meterLeft = '<span class="meter-pct mono ' + esc(qStatus) + '">' + (m.usedUsd > 0 ? (lang === 'zh' ? '占 ' : 'Share ') + fmtPct(m.sharePct, m.usedUsd) : '0%') + '</span>';
-      meterRight = '<span class="meter-cap mono">' + (lang === 'zh' ? '目标 ' : 'Target ') + qPct + '%' + esc(quotaSuffix) + '</span>';
-      if (m.usedUsd > 0) {
-        meterTip = lang === 'zh'
-          ? '占全组 ' + m.sharePct + '% / 目标份额 ' + qPct + '%（约为目标的 ' + qUsed + '%）'
-          : m.sharePct + '% of group vs ' + qPct + '% target (' + qUsed + '% of target)';
-      }
+      const share = (lang === 'zh' ? '组内 ' : 'Share ') + fmtPct(m.sharePct, m.usedUsd);
+      meterLeft = '<span class="meter-pct ' + esc(qStatus) + '">' +
+        esc(awaitingWeekly ? (lang === 'zh' ? '周额度待同步' : 'Weekly quota pending') : share) + '</span>';
+      meterRight = '<span class="meter-cap mono">' + (lang === 'zh' ? '分配 ' : 'Assigned ') + qPct + '%' + esc(quotaSuffix) + '</span>';
     }
 
     const topMod = m.topModels && m.topModels[0];
@@ -1164,12 +1181,7 @@ function renderMemberRows(d, opts) {
     const clientSub = clientParts.length ? clientParts.join(' / ') : fallbackClient;
 
     const subParts = [];
-    if (hasDualPools) {
-      const gVal = gPool && gPool.status !== 'pending' ? (Number(gPool.memberPoolPct) || 0) : 0;
-      const cVal = tpPool && tpPool.status !== 'pending' ? (Number(tpPool.memberPoolPct) || 0) : 0;
-      if (gVal > 0) subParts.push('G ' + gVal + '%');
-      if (cVal > 0) subParts.push('C ' + cVal + '%');
-    } else if (isSubMode && (m.poolUsedPct || 0) > 0) {
+    if (!hasDualPools && isSubMode && (m.poolUsedPct || 0) > 0) {
       subParts.push((lang === 'zh' ? '占周池 ' : 'wk pool ') + (m.poolUsedPct || 0) + '%');
     } else if (isPoolMode && m.usedUsd > 0) {
       subParts.push((lang === 'zh' ? '总池 ' : 'pool ') + (m.poolUsedPct || 0) + '%');
@@ -1217,6 +1229,7 @@ function renderMemberRows(d, opts) {
     if (m.lastPlatform) {
       devRowParts.push('<span class="member-dev-plat mono">' + esc(m.lastPlatform) + '</span>');
     }
+    if (m.lastClientCommitHash) devRowParts.push(renderCommitTag(m.lastClientCommitHash));
     if (m.isNewDevice) {
       devRowParts.push(
         '<span class="ntag ntag-warn" title="' +
@@ -1252,14 +1265,12 @@ function renderMemberRows(d, opts) {
       : (lang === 'zh' ? '限额 ' : 'Limit ') + (dualSplitShare || qPct + '%') + dualQuotaSuffix;
     const meterBoxInner = hasDualPools
       ? '<div class="meter-pool-head"><span>' + esc(lang === 'zh' ? '周池' : 'Weekly') + '</span><span class="mono">' + esc(dualCapLabel) + '</span></div>' +
-        '<div class="meter-pools">' + renderSubPoolBar('Gemini', gPool) + renderSubPoolBar('Claude', tpPool) + '</div>'
+        '<div class="meter-pools">' + renderSubPoolBar('Gemini', gPool) + renderSubPoolBar('Claude/GPT', tpPool) + '</div>'
       : '<div class="meter-top">' + meterLeft + meterRight + '</div>' +
-        (qStatus === 'pending' ? '' : '<div class="meter-track"><div class="meter-fill ' + esc(qStatus) + '" style="width:' + barW + '%"></div></div>');
+        ((qStatus === 'pending' || (awaitingWeekly && !isZeroQuota)) ? '' : '<div class="meter-track"><div class="meter-fill ' + esc(qStatus) + '" style="width:' + barW + '%"></div></div>');
 
-    const shareCellTip = lang === 'zh'
-      ? '在当前窗口所有已上报成员中的占比，不代表共享池消耗'
-      : 'Share of currently reported group usage, not shared pool consumption';
-    const isZeroNeverSynced = isZeroQuota && !hasUnlimitedPool && !m.lastSeenAt;
+    const shareCellTip = t('reportedShareHelp');
+    const isZeroNeverSynced = isZeroQuota && !hasDualPools && !m.lastSeenAt;
     const presence = m.presence || (m.online ? 'online' : 'offline');
     const dotCls = presence === 'online' ? 'on' : presence === 'idle' ? 'idle' : 'off';
     const presenceLbl = presence === 'online' ? t('online') : presence === 'idle' ? t('idle') : t('offline');
@@ -1336,7 +1347,7 @@ function buildQuotaTipHtml(memberId) {
   const gPool = su?.gemini?.available ? su.gemini : null;
   const tpPool = su?.thirdParty?.available ? su.thirdParty : null;
   const hasUnlimitedPool = Boolean(gPool?.unlimited || tpPool?.unlimited);
-  const hasDualPools = Boolean(isSubMode && m.quotaStatus !== 'pending' && (hasUnlimitedPool || !isZeroQuota) && (gPool || tpPool));
+  const hasDualPools = showWeeklyPools(gPool, tpPool, isZeroQuota);
 
   const titleTxt = isSubMode
     ? (lang === 'zh' ? '周池额度明细' : 'Weekly Quota Details')
@@ -1365,7 +1376,7 @@ function buildQuotaTipHtml(memberId) {
       relCls = '';
       relTxt = t('unlimitedTag');
     } else if (isPend) {
-      relTxt = lang === 'zh' ? '待同步' : 'Pending';
+      relTxt = lang === 'zh' ? '待核对' : 'Pending';
     } else if (st === 'over') {
       relTxt = lang === 'zh' ? '超额 +' + overDiff + '% · 个人 ' + rel + '%' : 'Over +' + overDiff + '% (' + rel + '%)';
     } else if (rel >= 100) {
@@ -1389,11 +1400,12 @@ function buildQuotaTipHtml(memberId) {
         '</span>' +
       '</div>' +
       '<div class="qtip-track"><div class="qtip-fill ' + esc(st === 'zero' ? '' : st) + '" style="width:' + fillW + '%"></div></div>' +
+      (isPend ? '<div class="qtip-note">' + esc(weeklyPendingText(poolObj, true)) + '</div>' : '') +
     '</div>';
   };
 
   let bodyHtml = '';
-  if (isZeroQuota && !hasUnlimitedPool) {
+  if (isZeroQuota && !hasDualPools) {
     bodyHtml = '<div class="qtip-summary">' + esc(
       m.quotaStatus === 'over'
         ? (lang === 'zh'
@@ -1404,7 +1416,7 @@ function buildQuotaTipHtml(memberId) {
             : 'Web-only member with 0% Antigravity share; any Antigravity usage flags over-quota.'),
     ) + '</div>';
   } else if (hasDualPools) {
-    bodyHtml = '<div class="qtip-pools">' + renderTipPool('Gemini', gPool) + renderTipPool('Claude', tpPool) + '</div>';
+    bodyHtml = '<div class="qtip-pools">' + renderTipPool('Gemini', gPool) + renderTipPool('Claude/GPT', tpPool) + '</div>';
   } else if (isPoolMode || isSubMode) {
     const overD = Math.round(Math.max(0, pUsed - qPct) * 10) / 10;
     bodyHtml = '<div class="qtip-summary">' + esc(
@@ -1415,7 +1427,7 @@ function buildQuotaTipHtml(memberId) {
   } else {
     bodyHtml = '<div class="qtip-summary">' + esc(
       m.usedUsd > 0
-        ? (lang === 'zh' ? '占全组 ' + m.sharePct + '% / 目标份额 ' + qPct + '%（约为目标的 ' + qUsed + '%）。' : m.sharePct + '% of group vs ' + qPct + '% target (' + qUsed + '%).')
+        ? (lang === 'zh' ? '已上报费用中，该成员占 ' + m.sharePct + '%。等待同步官方周额度。' : m.sharePct + '% of reported costs. Awaiting the official weekly quota.')
         : (lang === 'zh' ? '当前筛选窗口内暂无上报用量。' : 'No reported usage in this window.'),
     ) + '</div>';
   }
@@ -1428,7 +1440,7 @@ function buildQuotaTipHtml(memberId) {
   if (m.lock?.locked) {
     const cd = m.lock.until && Number(m.lock.until) > Date.now() ? fmtResetCountdown(Number(m.lock.until) - Date.now()) : '';
     const scoped = Array.isArray(m.lock.lockedPools) && m.lock.lockedPools.length === 1
-      ? (m.lock.lockedPools[0] === 'thirdParty' ? 'Claude' : 'Gemini')
+      ? (m.lock.lockedPools[0] === 'thirdParty' ? 'Claude/GPT' : 'Gemini')
       : '';
     const lockLine = m.lock.source === 'manual'
       ? (lang === 'zh' ? '当前为管理员手动锁定' + (m.lock.reason ? '（' + m.lock.reason + '）' : '') : 'Manually locked by admin')
@@ -1440,11 +1452,11 @@ function buildQuotaTipHtml(memberId) {
   if (isSubMode) {
     const unattrPools = [
       { label: 'Gemini', obj: gPool },
-      { label: 'Claude', obj: tpPool },
+      { label: 'Claude/GPT', obj: tpPool },
     ].filter((x) => x.obj && !x.obj.unlimited && (Number(x.obj.unattributedPct) > 0 || x.obj.unattributedSuspected));
     const pendingCovPools = [
       { label: 'Gemini', obj: gPool },
-      { label: 'Claude', obj: tpPool },
+      { label: 'Claude/GPT', obj: tpPool },
     ].filter((x) => x.obj && !x.obj.unlimited && Number(x.obj.pendingCoveragePct) > 0);
     if (unattrPools.length) {
       const parts = unattrPools.map((x) => {
@@ -1464,7 +1476,7 @@ function buildQuotaTipHtml(memberId) {
           : x.label + ' has +' + pp + '% awaiting ' + (pNames || 'offline peer') + ' sync (held out of synced bars)';
       });
       notes.push('<div class="qtip-note is-warn">' + clockSvg + '<span>' + esc(covParts.join(lang === 'zh' ? '；' : '; ')) + '</span></div>');
-    } else if (!unattrPools.length && m.quotaProvisional) {
+    } else if (!unattrPools.length && m.quotaProvisional && [gPool, tpPool].some(p => p?.provisional && p.status !== 'pending')) {
       const provNames = Array.isArray(su?.pendingMembers) ? su.pendingMembers.filter(Boolean).join(lang === 'zh' ? '、' : ', ') : '';
       const provTxt = provNames
         ? (lang === 'zh' ? '待 ' + provNames + ' 同步，当前按已上报用量估算' : 'Awaiting ' + provNames + ' sync; estimated from reported usage')
@@ -1505,7 +1517,7 @@ function renderBoard(d, opts) {
   const separatedUnattrNotes = (s.quotaWindows || [])
     .filter((w) => !w.unlimited && String(w.pool || '').endsWith('weekly') && Number(w.unattributedPct) > 0 && !unattrWindowKeys.has(w.pool))
     .map((w) => {
-      const fam = String(w.pool).startsWith('gemini') ? 'Gemini' : 'Claude';
+      const fam = String(w.pool).startsWith('gemini') ? 'Gemini' : 'Claude/GPT';
       return lang === 'zh'
         ? fam + ' 周池累计 ' + w.unattributedPct + '% 未归因消耗（已从个人分摊中剥离，暂缓自动锁）'
         : fam + ' weekly has ' + w.unattributedPct + '% unattributed consumption (excluded from member split; auto-lock held)';
@@ -1513,7 +1525,7 @@ function renderBoard(d, opts) {
   const pendingCoverageNotes = (s.quotaWindows || [])
     .filter((w) => !w.unlimited && String(w.pool || '').endsWith('weekly') && Number(w.pendingCoveragePct) > 0 && !unattrWindowKeys.has(w.pool))
     .map((w) => {
-      const fam = String(w.pool).startsWith('gemini') ? 'Gemini' : 'Claude';
+      const fam = String(w.pool).startsWith('gemini') ? 'Gemini' : 'Claude/GPT';
       const names = Array.isArray(w.uncoveredMembers) ? w.uncoveredMembers.filter(Boolean).join(lang === 'zh' ? '、' : ', ') : '';
       return lang === 'zh'
         ? fam + ' 周池另有 +' + w.pendingCoveragePct + '% 待' + (names ? ' ' + names + ' ' : '离线成员') + '同步核对（暂不摊入已同步成员进度条）'
@@ -1561,8 +1573,8 @@ function renderBoard(d, opts) {
               ? '当前已被管理员手动锁定' + reasonTxt + resetNote + '。切换非家庭组个人 Google 账号可正常使用，或联系管理员解锁。'
               : 'is manually locked by the family manager' + reasonTxt + resetNote + '. Switch to a personal Google account to continue or ask the manager to unlock.') + '</span>';
         } else if (scoped === 'gemini' || scoped === 'thirdParty') {
-          const lockedFam = scoped === 'thirdParty' ? 'Claude' : 'Gemini';
-          const altFam = scoped === 'thirdParty' ? 'Gemini' : 'Claude';
+          const lockedFam = scoped === 'thirdParty' ? 'Claude/GPT' : 'Gemini';
+          const altFam = scoped === 'thirdParty' ? 'Gemini' : 'Claude/GPT';
           const pObj = scoped === 'thirdParty' ? me.subscriptionUsage?.thirdParty : me.subscriptionUsage?.gemini;
           const pLim = pObj?.quotaPct ?? me.quotaPct;
           const pctDetail = pObj && pObj.memberPoolPct != null
@@ -1586,7 +1598,7 @@ function renderBoard(d, opts) {
         bHtml = infoIco + '<span class="my-banner-text"><span class="callout-strong">' +
           esc(lang === 'zh' ? '你的客户端版本低于家庭组最低要求' + minVerTxt : 'Your client is below the minimum required version' + minVerTxt) + '</span>' +
           esc(lang === 'zh' ? '，同步已暂停，请先更新客户端以恢复正常使用。' : ' — sync is paused until you update.') + '</span>' +
-          '<span class="my-banner-actions"><button type="button" class="btn btn-sm" data-recovery-copy="agy-family update && agy-family sync">' + esc(lang === 'zh' ? '复制更新命令' : 'Copy update cmd') + '</button></span>';
+          '<span class="my-banner-actions"><button type="button" class="btn btn-sm" data-recovery-copy="agy-family sync --update">' + esc(lang === 'zh' ? '复制更新命令' : 'Copy update cmd') + '</button></span>';
       } else if (meLock?.deferred) {
         const pendShort = formatPendingMembersShort(meLock.pendingMembers, 2);
         bCls = 'callout show amber-box';
@@ -1650,13 +1662,22 @@ function renderBoard(d, opts) {
   if (tokenRateEl) {
     const rate = Number(tokenRate.tokensPerSecond);
     if (Number.isFinite(rate) && rate > 0) {
-      const rateLabel = rate >= 10 ? rate.toFixed(0) : rate.toFixed(1);
+      const rateLabel = rate < 0.1 ? '<0.1' : rate.toFixed(rate >= 10 ? 0 : 1);
       const hourLabel = fmtTok(tokenRate.tokensPerHour || 0);
+      const recent = tokenRate.confidence === 'current-hour';
+      const windowLabel = lang === 'zh' ? (recent ? '本小时' : '前 6h ') : (recent ? 'This hour' : 'Prior 6h');
       const staleLabel = tokenRate.stale ? (lang === 'zh' ? ' · 旧样本' : ' · stale') : '';
-      tokenRateEl.textContent = (lang === 'zh' ? '≈ ' : '≈ ') + rateLabel + ' tok/s · ' + hourLabel + (lang === 'zh' ? '/小时' : '/h') + staleLabel;
+      tokenRateEl.textContent = windowLabel + (lang === 'zh' ? '均值 ' : ' avg ') + (rate < 0.1 ? '' : '≈ ') + rateLabel + ' tok/s · ' +
+        hourLabel + (lang === 'zh' ? '/h · 不含缓存' : '/h · excl. cache') + staleLabel;
+      const output = Number(tokenRate.sampleOutputTokens) || 0;
+      const input = fmtTok(tokenRate.sampleTokens - output);
+      const seconds = Math.round(tokenRate.sampleWindowMs / 1000).toLocaleString();
+      const cached = fmtTok(tokenRate.sampleCacheReadTokens || 0);
       tokenRateEl.title = lang === 'zh'
-        ? '基于已聚合小时用量的 Token 速度估算，不是实时网络吞吐。若保持当前速度，24 小时约 ' + fmtTok(tokenRate.projectedTokens24h || 0) + ' Token。'
-        : 'Estimated token throughput from aggregated hourly usage, not live network throughput. At this pace, about ' + fmtTok(tokenRate.projectedTokens24h || 0) + ' tokens per day.';
+        ? (recent ? '本小时至今，最少按 60 秒计算。' : '取此前 6 个完整小时。') +
+          '（新输入 ' + input + ' + 输出 ' + fmtTok(output) + '）÷ ' + seconds + ' 秒，排除缓存读取 ' + cached + '。这是家庭组平均用量，无法反映模型实时生成速度。'
+        : (recent ? 'This hour so far, minimum 60 seconds. ' : 'Previous six complete hours. ') +
+          '(' + input + ' new input + ' + fmtTok(output) + ' output) / ' + seconds + ' seconds, excluding ' + cached + ' cache reads. Family usage averaged over elapsed time. Model generation speed is unavailable.';
     } else {
       tokenRateEl.textContent = '';
       tokenRateEl.title = '';
@@ -1685,29 +1706,24 @@ function renderBoard(d, opts) {
     if (mq?.configured && (has5hData || hasWkData)) {
       const parts = [];
       const tipParts = [];
-      if (has5hData) {
-        if (next5h) {
-          const cd5 = fmtResetCountdown(next5h.resetInMs);
-          const tm5 = fmtResetTimeShort(next5h.resetAt, false);
-          parts.push('5h ' + cd5 + ' (' + tm5 + ')');
-          tipParts.push((lang === 'zh' ? '5 小时重置：' : '5h reset: ') + new Date(next5h.resetAt).toLocaleString() + ' (' + cd5 + ')');
-        } else {
-          parts.push(lang === 'zh' ? '5h 满额' : '5h full');
-          tipParts.push(lang === 'zh' ? '5 小时额度：满额待触发' : '5h quota: full / ready');
+      const addReset = (period, next, label) => {
+        const weekly = period === 'weekly';
+        if (next) {
+          const countdown = fmtResetCountdown(next.resetInMs);
+          parts.push(label + ' ' + countdown + ' (' + fmtResetTimeShort(next.resetAt, weekly) + ')');
+          tipParts.push(label + (lang === 'zh' ? ' 重置于 ' : ' resets at ') + new Date(next.resetAt).toLocaleString());
+          return;
         }
-      }
-      if (hasWkData) {
-        const wkLblShort = lang === 'zh' ? '周 ' : 'Wk ';
-        if (nextWk) {
-          const cdW = fmtResetCountdown(nextWk.resetInMs);
-          const tmW = fmtResetTimeShort(nextWk.resetAt, true);
-          parts.push(wkLblShort + cdW + ' (' + tmW + ')');
-          tipParts.push((lang === 'zh' ? '周额度重置：' : 'Weekly reset: ') + new Date(nextWk.resetAt).toLocaleString() + ' (' + cdW + ')');
-        } else {
-          parts.push(lang === 'zh' ? '周 满额' : 'Wk full');
-          tipParts.push(lang === 'zh' ? '周额度：满额待触发' : 'Weekly quota: full / ready');
-        }
-      }
+        // A missing reset time also occurs on partial readings. Require a full balance in both pools.
+        const full = gMq[period + 'Pct'] === 100 && tpMq[period + 'Pct'] === 100;
+        const state = full
+          ? (lang === 'zh' ? '满额' : 'full')
+          : (lang === 'zh' ? '重置时间未知' : 'reset unknown');
+        parts.push(label + ' ' + state);
+        tipParts.push(label + ' ' + state);
+      };
+      if (has5hData) addReset('fiveHour', next5h, '5h');
+      if (hasWkData) addReset('weekly', nextWk, lang === 'zh' ? '周' : 'Wk');
       heroResetEl.textContent = parts.join(' · ');
       heroResetEl.title = tipParts.join('\\n');
     } else {
@@ -1760,7 +1776,10 @@ function renderBoard(d, opts) {
     : warnCnt > 0
       ? (lang === 'zh' ? warnCnt + ' 人略超份额' : warnCnt + ' above share')
       : (lang === 'zh' ? '份额均衡' : 'Balanced');
-  if (isLowSample && !isPoolMode && !isSubMode && (overCnt > 0 || warnCnt > 0 || s.totalUsd === 0)) {
+  if (!isPoolMode && !isSubMode && s.activeUsedCount <= 1 && !overCnt && !warnCnt) {
+    quotaCls = 'ntag-gray';
+    quotaText = lang === 'zh' ? '周额度待同步' : 'Weekly quota pending';
+  } else if (isLowSample && !isPoolMode && !isSubMode && (overCnt > 0 || warnCnt > 0 || s.totalUsd === 0)) {
     quotaCls = s.totalUsd > 0 ? 'ntag-gray' : 'ntag-good';
     quotaText = s.totalUsd > 0
       ? (lang === 'zh' ? '早期样本 · 暂不预警' : 'Early sample')
@@ -1769,22 +1788,19 @@ function renderBoard(d, opts) {
   const pendingQuotaCnt = Number(s.pendingQuotaCount) || 0;
   document.getElementById('kpiSeatsBadge').textContent =
     (lang === 'zh' ? '在线 ' : 'Online ') + (s.onlineCount || 0) + '/' + (s.memberCount || 0) + ' (' + maxSeats + ')';
-  const allPending = pendingQuotaCnt > 0 && pendingQuotaCnt >= (s.memberCount || 0) && !overCnt && !warnCnt;
-  if (allPending) {
-    quotaCls = 'ntag-warn';
-    quotaText = lang === 'zh' ? '个人份额待核对' : 'Personal shares pending';
-  }
+  const pendingNotes = new Set();
   let kpiQuotaHtml = '';
-  if (isSubMode && !allPending && (overCnt > 0 || warnCnt > 0)) {
+  if (isSubMode && (pendingQuotaCnt > 0 || overCnt > 0 || warnCnt > 0 || weeklyCoveragePending)) {
     const membersList = d.members || [];
     const poolPills = [
       { key: 'gemini', fam: 'Gemini' },
-      { key: 'thirdParty', fam: 'Claude' },
+      { key: 'thirdParty', fam: 'Claude/GPT' },
     ].map(({ key, fam }) => {
       const pools = membersList.map((m) => m.subscriptionUsage?.[key]).filter((p) => p && p.available);
       if (pools.length === 0) return '';
       const pOver = pools.filter((p) => p.status === 'over').length;
-      const pFull = pools.filter((p) => p.status !== 'over' && Number(p.quotaUsedPct) >= 100).length;
+      const pFull = pools.filter((p) => p.status === 'warn' && Number(p.quotaUsedPct) >= 100).length;
+      const pending = pools.find(p => p.status === 'pending');
       const pWarn = pools.filter((p) => p.status === 'warn' && Number(p.quotaUsedPct) < 100).length;
       let cls = 'ntag-good';
       let lbl = lang === 'zh' ? fam + ' 正常' : fam + ' OK';
@@ -1797,6 +1813,13 @@ function renderBoard(d, opts) {
       } else if (pWarn > 0) {
         cls = 'ntag-warn';
         lbl = lang === 'zh' ? fam + ' ' + pWarn + ' 人接近上限' : fam + ' ' + pWarn + ' near';
+      } else if (pending) {
+        cls = 'ntag-warn';
+        lbl = fam + (lang === 'zh' ? ' 待核对' : ' pending');
+        pendingNotes.add(weeklyPendingText(pending));
+      } else if (pools.some(p => p.provisional)) {
+        cls = 'ntag-gray';
+        lbl = fam + (lang === 'zh' ? ' 暂估' : ' estimated');
       }
       return '<span class="ntag ' + cls + '" style="font-size:11.5px;padding:3px 8px">' + esc(lbl) + '</span>';
     }).filter(Boolean);
@@ -1814,7 +1837,7 @@ function renderBoard(d, opts) {
     : '';
   const covNote = weeklyCoveragePending
     ? (lang === 'zh'
-        ? ' · ' + weeklyCoveragePending.coveredMembers + '/' + weeklyCoveragePending.memberCount + ' 已核对'
+        ? ' · ' + weeklyCoveragePending.coveredMembers + '/' + weeklyCoveragePending.memberCount + ' 已同步'
         : ' · ' + weeklyCoveragePending.coveredMembers + '/' + weeklyCoveragePending.memberCount + ' synced')
     : '';
   const kpiQuotaSubEl = document.getElementById('kpiQuotaSub');
@@ -1822,13 +1845,13 @@ function renderBoard(d, opts) {
     ? (lang === 'zh' ? '待 ' + covPendingFull + ' 同步最新观测' : 'Awaiting sync from ' + covPendingFull)
     : '';
   kpiQuotaSubEl.textContent = isSubMode
-    ? (hasCustomQuota
+    ? (pendingNotes.size ? [...pendingNotes].join(' · ') : hasCustomQuota
         ? (lang === 'zh' ? '按同模型池上报用量估算个人份额' : 'Estimates use reported usage in each pool')
         : (lang === 'zh' ? '按主号周额度自动均分 · ' + equalShareLbl + '/人' : 'Master weekly quota · ' + equalShareLbl + ' each')) +
       covNote +
       (hasOffline && !covNote ? (lang === 'zh' ? ' · 含离线成员' : ' · offline members') : '')
     : isLowSample && !isPoolMode && s.totalUsd > 0
-      ? (lang === 'zh' ? '总额达 $5 且多人活跃后启用份额预警' : 'Alerts activate once spend ≥ $5')
+      ? (lang === 'zh' ? '当前仅显示已上报费用占比' : 'Showing reported cost shares only')
       : hasCustomQuota
         ? (lang === 'zh' ? '按自定义配额比例核算' : 'Custom percentage split')
         : (lang === 'zh' ? '自动均分 · 每人 ' + equalShareLbl : 'Auto-equal · ' + equalShareLbl + ' each');
@@ -1851,17 +1874,17 @@ function renderBoard(d, opts) {
   if (k4Title) k4Title.textContent = t('kpiMaster');
   if (mq && mq.configured) {
     const rawTier = (mq.planTier || '').trim();
-    const shortTier = rawTier.startsWith('Google AI ') ? rawTier.slice(10).trim() : (rawTier || 'Plan');
+    const shortTier = rawTier.startsWith('Google AI ') ? rawTier.slice(10).trim() : rawTier;
     const syncAge = fmtAgo(mq.observedAt || mq.updatedAt);
     if (k4Meta) {
       k4Meta.style.color = mq.stale ? 'var(--warn)' : 'var(--muted)';
-      k4Meta.innerHTML = '<span class="mq-tier-pill">' + esc(shortTier) + '</span> ' + esc(syncAge);
+      k4Meta.innerHTML = (shortTier ? '<span class="mq-tier-pill">' + esc(shortTier) + '</span> ' : '') + esc(syncAge);
     }
     const renderSlot = (key, winLbl, pct, resetMs, resetAt) => {
       const info = quotaWindowInfo(mq, key);
       const hasVal = pct !== null && pct !== undefined;
       const cls = mqHealthCls(pct);
-      const valStr = hasVal ? Math.round(Number(pct)) + '%' : '—';
+      const valStr = hasVal ? Number(pct) + '%' : '—';
       const cd = fmtResetCountdown(resetMs);
       const exactTm = resetAt && Number(resetMs) > 0 ? new Date(Number(resetAt)).toLocaleString() : '';
       const tip = cd
@@ -1883,7 +1906,7 @@ function renderBoard(d, opts) {
             renderSlot('gemini-5h', '5h', g.fiveHourPct, g.fiveHourResetInMs, g.fiveHourResetAt) +
             renderSlot('gemini-weekly', wkLbl, g.weeklyPct, g.weeklyResetInMs, g.weeklyResetAt) +
           '</div>' +
-          '<div class="mq-row"><span class="mq-fam">Claude</span>' +
+          '<div class="mq-row"><span class="mq-fam">Claude/GPT</span>' +
             renderSlot('3p-5h', '5h', tp.fiveHourPct, tp.fiveHourResetInMs, tp.fiveHourResetAt) +
             renderSlot('3p-weekly', wkLbl, tp.weeklyPct, tp.weeklyResetInMs, tp.weeklyResetAt) +
           '</div>' +
@@ -1945,7 +1968,7 @@ function renderBoard(d, opts) {
     if (k4Sub) {
       k4Sub.className = 'kpi-sub mono';
       k4Sub.style.color = 'var(--muted)';
-      k4Sub.textContent = lang === 'zh' ? '主号或任一已核验成员使用 agy 后自动捕获' : 'Auto-captured when master or any verified member uses agy';
+      k4Sub.textContent = lang === 'zh' ? '运行 agy-family sync --refresh-quota' : 'Run agy-family sync --refresh-quota';
     }
   }
 
@@ -1954,9 +1977,9 @@ function renderBoard(d, opts) {
     ? (lang === 'zh'
         ? '上限 ' + maxSeats + ' 人 · ' + (subResetCd ? '主号周额度 ' + subResetCd + ' 后自动重置' : '限额随主号周额度自动重置') + '（历史用量保留）· 点击成员展开'
         : 'Max ' + maxSeats + ' · ' + (subResetCd ? 'weekly quota resets in ' + subResetCd : 'auto-resets with master quota') + ' (history kept) · click row to expand')
-    : (lang === 'zh'
-        ? '上限 ' + maxSeats + ' 人 · 限额随主号周额度自动重置（历史用量保留）· 点击表头排序 / 点击成员展开'
-        : 'Max ' + maxSeats + ' · limits reset with master quota (history kept) · click row to expand');
+    : isPoolMode
+      ? (lang === 'zh' ? '按共享积分池核算 · 点击成员展开' : 'Shared credits pool · click a member for details')
+      : (lang === 'zh' ? '周额度待同步 · 组内占比按已上报的参考费用计算' : 'Weekly quota pending · shares reflect reported costs');
 
   // Master Low-Quota Callout Strip
   const banner = document.getElementById('reconcileBanner');
@@ -1971,7 +1994,7 @@ function renderBoard(d, opts) {
       parts.push('Gemini ' + (lang === 'zh' ? '周 ' : 'wk ') + g.weeklyPct + '%' + (g.weeklyResetInMs ? ' (' + fmtResetCountdown(g.weeklyResetInMs) + ')' : '') + (g.fiveHourPct !== null ? ' · 5h ' + g.fiveHourPct + '%' : ''));
     }
     if (tp.weeklyPct !== null && tp.weeklyPct !== undefined && (tp.weeklyPct <= 20 || (tp.fiveHourPct !== null && tp.fiveHourPct <= 20))) {
-      parts.push('Claude ' + (lang === 'zh' ? '周 ' : 'wk ') + tp.weeklyPct + '%' + (tp.fiveHourPct !== null ? ' · 5h ' + tp.fiveHourPct + '%' : ''));
+      parts.push('Claude/GPT ' + (lang === 'zh' ? '周 ' : 'wk ') + tp.weeklyPct + '%' + (tp.fiveHourPct !== null ? ' · 5h ' + tp.fiveHourPct + '%' : ''));
     }
     banner.innerHTML = warnSvg +
       '<div><span class="callout-strong">' +
@@ -2000,8 +2023,8 @@ function renderBoard(d, opts) {
       '<div class="ribbon-seg" data-jump-member="' + esc(m.id) + '" style="width:' + Math.max(1.5, m.sharePct) + '%;background:' + esc(m.color) + '" title="' + esc(m.name) + ' · ' + esc(t('colUsd')) + ' ' + fmtPct(m.sharePct, m.usedUsd) + '"></div>'
     ).join('');
     const ribbonLabel = activeSpenders.length === 1
-      ? (lang === 'zh' ? '组内占比（仅 1 人已上报，非额度上限）' : 'Group split (1 active reporter, not quota limit)')
-      : (lang === 'zh' ? '组内占比（仅已上报成员间分布）' : 'Group split (among reported members)');
+      ? (lang === 'zh' ? '组内占比（仅 1 人已上报费用）' : 'Reported costs (1 contributor)')
+      : t('colUsd');
     legend.innerHTML = '<span title="' + esc(t('reportedShareHelp')) + '">' + esc(ribbonLabel) + '</span>' + activeSpenders.slice(0, 6).map((m) =>
       '<span class="legend-item"><span class="dot" style="background:' + esc(m.color) + '"></span><span>' + esc(m.name) + '</span><strong class="mono" style="color:var(--ink);font-weight:500">' + fmtPct(m.sharePct, m.usedUsd) + '</strong>' +
       '</span>'
@@ -2024,24 +2047,8 @@ function renderModelBreakdown(d) {
   const subCap = document.getElementById('modelSubCaption');
   if (subCap) {
     const pSrc = d.rules?.pricingSource || 'builtin';
-    const qmList = isSubMode && Array.isArray(d.rules?.quotaMultipliers) ? d.rules.quotaMultipliers : [];
-    let multBrief = '';
-    if (qmList.length === 1) {
-      const shortLbl = String(qmList[0].label || qmList[0].id || '').replace(/^Gemini\s+4\s+/i, '').replace(/^Claude\s+/i, '').trim();
-      multBrief = shortLbl + (lang === 'zh' ? ' 额度 ' : ' ') + fmtQuotaMult(qmList[0].multiplier);
-    } else if (qmList.length > 1) {
-      multBrief = lang === 'zh' ? (qmList.length + ' 项额度倍率') : (qmList.length + ' quota weights');
-    }
-    subCap.title = qmList.length
-      ? (lang === 'zh'
-          ? '订阅池额度扣费倍率（仅影响共享周池分摊权重，不影响参考美元）：' + qmList.map((x) => x.label + ' ' + fmtQuotaMult(x.multiplier) + (x.source === 'custom' ? ' (自定义)' : '')).join(' · ')
-          : 'Subscription quota weights (pool share only, reference USD unchanged): ' + qmList.map((x) => x.label + ' ' + fmtQuotaMult(x.multiplier) + (x.source === 'custom' ? ' (custom)' : '')).join(' · '))
-      : '';
-    subCap.textContent = focus
-      ? (lang === 'zh' ? focus.name + ' · 三级定价 (' + pSrc + ')' + (multBrief ? ' · ' + multBrief : '') : focus.name + ' · ' + pSrc + (multBrief ? ' · ' + multBrief : ''))
-      : (lang === 'zh'
-          ? '三级定价 (' + pSrc + ') · ' + (multBrief || '$/1M In/Out/Cache')
-          : '3-tier (' + pSrc + ') · ' + (multBrief || '$/1M'));
+    const label = lang === 'zh' ? '参考单价' : 'Reference rates';
+    subCap.textContent = (focus ? focus.name + ' · ' : '') + label + ' (' + pSrc + ') · $/1M';
   }
   const ml = document.getElementById('modelList');
   const estTip = lang === 'zh' ? '未知新模型枚举，按保守参考单价估算' : 'Fallback model pricing';
@@ -2052,22 +2059,13 @@ function renderModelBreakdown(d) {
       const c = CURSOR_TIMELINE_COLORS[i % CURSOR_TIMELINE_COLORS.length];
       const barPct = m.usd > 0 ? Math.max(2, Math.min(100, m.sharePct)) : 0;
       const rateStr = m.rate ? fmtRateShort(m.rate) : '';
-      const qm = m.rate && Number(m.rate.quotaMultiplier) > 0 ? Number(m.rate.quotaMultiplier) : 1;
-      const hasMult = Boolean(isSubMode && Math.abs(qm - 1) > 1e-6);
-      const multTip = lang === 'zh'
-        ? '订阅池额度扣费倍率：按 ' + fmtQuotaMult(qm) + ' API 表价计入共享周池分摊权重，不影响参考美元'
-        : 'Subscription pool quota weight: ' + fmtQuotaMult(qm) + ' API list price for pool % share (reference USD unchanged)';
-      const multTag = hasMult
-        ? ' <span class="ntag ntag-warn" title="' + esc(multTip) + '">' + esc((lang === 'zh' ? '额度 ' : 'Quota ') + fmtQuotaMult(qm)) + '</span>'
-        : '';
       const metaLeft = (m.tokens > 0 ? fmtTok(m.tokens) : '') + (m.steps > 0 ? (m.tokens > 0 ? ' · ' : '') + m.steps + (lang === 'zh' ? ' 轮' : ' steps') : '');
       const rowTitle = rateStr
-        ? (lang === 'zh' ? '生效单价 (每 1M In/Out/Cache)：' : 'Rate per 1M: ') + rateStr +
-          (hasMult ? (lang === 'zh' ? ' · 订阅额度倍率：' : ' · Quota weight: ') + fmtQuotaMult(qm) : '')
+        ? (lang === 'zh' ? '生效单价 (每 1M In/Out/Cache)：' : 'Rate per 1M: ') + rateStr
         : '';
       return '<div title="' + esc(rowTitle) + '">' +
         '<div class="model-row">' +
-          '<span class="model-name"><span class="dot" style="background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + multTag + '</span></span>' +
+          '<span class="model-name"><span class="dot" style="background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + quotaWeightBadge(m.rate, isSubMode) + '</span></span>' +
           '<span class="mono" style="font-size:11.5px;white-space:nowrap;flex-shrink:0"><strong style="color:var(--ink);font-weight:500">' + fmtPct(m.sharePct, m.usd) + '</strong> <span style="color:var(--muted)">(' + fmtUsd(m.usd) + ')</span></span>' +
         '</div>' +
         '<div class="meter-track"><div class="meter-fill" style="width:' + barPct + '%;background:' + c + '"></div></div>' +

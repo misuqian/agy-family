@@ -268,12 +268,50 @@ test('both join commands preserve private offsets across token rotations and res
   await assert.rejects(runCli(home, origin, ['join', first.inviteUri]));
   const cfg = JSON.parse(readFileSync(join(clientConfigDir(home), 'client.json')));
   assert.equal(cfg.token, third.token);
+  const commands = readFileSync(join(home, 'fixture-calls'), 'utf8').trim().split('\n');
+  assert.equal(commands.filter(c => c === 'usage --json').length, 1, 'a rotated invite reuses the same account’s fresh weekly reading');
   assert.equal(cfg.expectedEmailHash, hashEmailSha256(email));
   assert.equal(cfg.memberId, first.member.id);
   const different = await admin('', { name: 'Alice', email, usageSince: null });
   await runCli(home, origin, ['join', different.inviteUri]);
   assert.equal(await total(different.member.id), 100, 'a new seat cannot inherit the private interval');
   assert.equal(await total(first.member.id), 100);
+});
+
+test('join still reports local usage when both quota formats fail, and a manual refresh recovers', async t => {
+  const home = profile(t);
+  const server = await startNodeServer({ dbPath: ':memory:', port: 0, host: '127.0.0.1', adminKey: 'test' });
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.port;
+  const email = 'member@example.test';
+  const created = await adminApiRequest({
+    url: origin, adminKey: 'test', path: '/api/admin/members', method: 'POST',
+    body: { name: 'Member', email, quotaPct: 75, usageSince: null },
+  });
+  setFixtureLogin(home, email, { since: Date.now() - HOUR_MS });
+  const dir = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, 'usage.db'));
+  db.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB)');
+  db.prepare('INSERT INTO steps VALUES (15, 3, ?)').run(makeStepMetadata({ tsMs: Date.now(), input: 123 }));
+  db.close();
+  const calls = () => readFileSync(join(home, 'fixture-calls'), 'utf8').trim().split('\n');
+  const last = () => JSON.parse(readFileSync(join(clientConfigDir(home), 'last-payload.json'), 'utf8'));
+  const { stderr } = await runCli(home, origin, ['join', created.inviteUri], '', { AGY_TEST_EMPTY_QUOTA: '1' });
+  assert.match(stderr, /invalid-response/);
+  assert.deepEqual(calls(), ['login --status', 'usage --json', 'usage']);
+  assert.equal(last().subscriptionQuota, undefined);
+  assert.equal((await server.db.get('SELECT SUM(input_tokens) AS n FROM usage_buckets')).n, 123);
+  await runCli(home, origin, ['sync']);
+  await runCli(home, origin, ['sync', '--refresh-quota', '--no-probe']);
+  assert.equal(calls().length, 3);
+  await runCli(home, origin, ['sync', '--refresh-quota']);
+  assert.deepEqual(calls().slice(3), ['usage --json']);
+  const reading = last().subscriptionQuota;
+  assert.equal(reading.buckets['gemini-weekly'].remainingFraction, 0.78);
+  await runCli(home, origin, ['sync']);
+  assert.equal(calls().length, 4);
+  assert.deepEqual(last().subscriptionQuota, reading);
 });
 
 test('legacy board verifies binding with a metadata-only heartbeat before the join scan', async () => {
@@ -309,7 +347,7 @@ test('batch checkpoints survive a partial sync and retry only outstanding bucket
   const checkpoint = () => JSON.parse(readFileSync(join(clientConfigDir(home), 'synced-hashes.json')));
   await assert.rejects(pushClientSync({ cfg, home, payload, nextSyncedHashes: diff.nextSyncedHashes, fetchFn }), err => {
     assert.equal(err.status, 426);
-    assert.match(err.message, /agy-family --version.*agy-family update.*agy-family sync/);
+    assert.match(err.message, /agy-family --version.*agy-family sync --update.*agy-family sync/);
     assert.doesNotMatch(err.message, /bad|untrusted/);
     return true;
   });
@@ -608,7 +646,7 @@ test('manual CLI preserves an unacknowledged SQLite bucket beyond the next scan 
   usage.close();
   const setFloor = v => adminApiRequest({ ...admin, path: '/api/admin/settings', method: 'PATCH', body: { minClientVersion: v } });
   await setFloor('9.0.0');
-  await assert.rejects(runCli(home, url, ['sync', '--no-probe']), /agy-family update/);
+  await assert.rejects(runCli(home, url, ['sync', '--no-probe']), /agy-family sync --update/);
   assert.equal((await server.db.get('SELECT COUNT(*) AS n FROM usage_buckets')).n, 0);
   await setFloor('0.1.0');
   await runCli(home, url, ['sync', '--no-probe', '--days', '7']);
@@ -743,7 +781,7 @@ for (const variant of ['after recovery', 'before recovery', 'renamed restore', '
     session('pruned.db', [[now, 207]]);
     const floor = v => adminApiRequest({ ...admin, path: '/api/admin/settings', method: 'PATCH', body: { minClientVersion: v } });
     await floor('9.0.0');
-    await assert.rejects(runCli(home, url, ['sync', '--no-probe', '--days', '500']), /agy-family update/);
+    await assert.rejects(runCli(home, url, ['sync', '--no-probe', '--days', '500']), /agy-family sync --update/);
     const state = clientConfigDir(home);
     const basisPath = join(state, 'replay-totals.json');
     // The scan is capped at 400 days. Simulate a previously queued hour aging
@@ -1039,7 +1077,7 @@ test('multi-group Stop shares one verified upload across primary and secondary b
     assert.deepEqual(commands, [['sync', '--refresh-quota', '--quiet']]);
     rmSync(marker);
     await runCli(home, allowed, commands[0], '', { AGY_FAMILY_HOOK_CHILD: '1' });
-    assert.deepEqual(calls().slice(before), ['login --status', 'usage']);
+    assert.deepEqual(calls().slice(before), ['login --status', 'usage --json']);
   };
   addStep(200);
   await stop();
@@ -1232,7 +1270,7 @@ test(
 const args=process.argv.slice(2).join(' ');
 if (args==='--version') console.log('1.5.30');
 else if (args==='login --status') console.log('Signed in as master@example.test (Google OAuth).');
-else if (args==='usage') console.log(JSON.stringify(${JSON.stringify(answer)}));
+else if (args==='usage --json') console.log(JSON.stringify(${JSON.stringify(answer)}));
 else process.exit(1);
 `,
         { mode: 0o755 },
@@ -1322,7 +1360,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2).join(' ');
 if (args === '--version') console.log('1.5.30');
 else if (args === 'login --status') console.log('Signed in as shared@example.test (Google OAuth).');
-else if (args === 'usage') {
+else if (args === 'usage --json') {
   fs.appendFileSync(${JSON.stringify(calls)}, 'query\\n');
   console.log(JSON.stringify(fs.existsSync(${JSON.stringify(join(home, 'failed'))})
     ? {status:'ERROR', message:'PERMISSION_DENIED'}

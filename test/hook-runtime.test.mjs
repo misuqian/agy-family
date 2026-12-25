@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   hookReportStatePath,
+  maybeShowQuotaReminder,
   REPORT_INTERVAL_MS,
   runStopHookLocal,
   triggerHookReport,
@@ -26,6 +27,25 @@ import {
 function fakeChild() {
   return { unref() {} };
 }
+
+test('local reminders distinguish a personal weekly limit from the share of reported costs', t => {
+  const home = mkdtempSync(join(os.tmpdir(), 'agy-family-reminder-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const messages = [];
+  const remind = member => maybeShowQuotaReminder({
+    home, cfg: { url: 'https://fixture.test' },
+    result: { member: { name: 'Alice', quotaPct: 20, ...member } },
+    notify: ({ message }) => messages.push(message),
+  });
+  const weekly = { quotaMode: 'subscription', limitingQuotaPool: 'gemini', quotaStatus: 'over', quotaUsedPct: 105 };
+  assert.equal(remind(weekly).notified, true);
+  assert.match(messages[0], /Gemini 周池已超额，个人限额已用 105%（分配比例 20%）/);
+  assert.equal(remind(weekly).reason, 'deduped');
+  assert.equal(remind({ quotaMode: 'relative', quotaStatus: 'ok', sharePct: 100, quotaUsedPct: null }).notified, false);
+  assert.equal(remind({ quotaMode: 'relative', quotaStatus: 'warn', sharePct: 24, quotaUsedPct: 120 }).notified, true);
+  assert.match(messages[1], /费用占比为 24%，超过分配目标 20%/);
+  assert.doesNotMatch(messages[1], /120%|周池/);
+});
 
 test('Hook report waits five minutes and keeps one last-report timestamp', async () => {
   const home = mkdtempSync(join(os.tmpdir(), 'agy-family-hook-report-'));

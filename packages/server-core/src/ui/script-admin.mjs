@@ -286,9 +286,7 @@ async function loadAdmin() {
       const adminEmail = m.email_address || m.email_hint || '';
       const emailInfo = adminEmail ? ' · ' + adminEmail : '';
       const cliVer = m.last_client_version ? String(m.last_client_version) : '';
-      const verTag = cliVer
-        ? ' ' + renderClientVersionTag(m.last_client_kind, cliVer)
-        : '';
+      const verTag = renderClientVersionTag(m.last_client_kind, cliVer, m.devices?.[0]?.clientCommitHash);
       const acctAdminTag = m.account_status === 'verified'
         ? ' <span class="ntag ntag-good">' + esc(t('acctVerified')) + '</span>'
         : m.account_status === 'mismatch'
@@ -319,7 +317,7 @@ async function loadAdmin() {
             return '<div class="admin-dev-row mono">' +
               '<span style="min-width:0;word-break:break-word">' +
                 '<span style="color:var(--muted)">' + esc(shortId) + '</span> · ' +
-                esc(plat + ver) + ' · ' +
+                esc(plat + ver) + ' ' + renderCommitTag(dv.clientCommitHash) + ' · ' +
                 '<span class="admin-dev-ip">' + esc(ipTxt) + '</span>' +
                 (geo ? ' <span style="color:var(--muted)">(' + esc(geo) + ')</span>' : '') +
               '</span>' +
@@ -680,9 +678,9 @@ function renderPricingEditor() {
       : r.isInheritedMultiplier && r.quotaMultiplierSource === 'custom'
         ? (lang === 'zh' ? ' · 继承' : ' · inherited')
         : '';
-    const multBadgeTxt = (lang === 'zh' ? '额度 ' : 'Quota ') + fmtQuotaMult(qm) + multSuffix;
+    const multBadgeTxt = (lang === 'zh' ? '分摊估算 ' : 'Est. weight ') + fmtQuotaMult(qm) + multSuffix;
     const multBadgeTip = lang === 'zh'
-      ? '订阅池额度扣费倍率（默认 ' + fmtQuotaMult(r.defaultQuotaMultiplier ?? 1) + '，仅影响共享周池分摊权重，不影响参考美元）'
+      ? '家庭组周额度分摊权重（默认 ' + fmtQuotaMult(r.defaultQuotaMultiplier ?? 1) + '，仅用于家庭组估算，不影响 API 参考费用）'
       : 'Subscription quota weight (default ' + fmtQuotaMult(r.defaultQuotaMultiplier ?? 1) + ', pool share only)';
     const multBadgeHtml = showMultBadge
       ? '<span class="ntag ntag-warn" title="' + esc(multBadgeTip) + '">' + esc(multBadgeTxt) + '</span>'
@@ -851,6 +849,7 @@ document.getElementById('memberRows').addEventListener('click', async (e) => {
     });
     return;
   }
+  if (e.target.closest('[data-commit-hash]')) return;
   const row = e.target.closest('tr.member-row');
   if (!row) return;
   const id = row.getAttribute('data-member-id');
@@ -2899,8 +2898,8 @@ function renderMasterQuotaPanel(data) {
         '<div class="mq-admin-grid">' +
           gaugeCard('gemini-5h', 'Gemini · 5h', g.fiveHourPct, g.fiveHourResetAt, g.fiveHourResetInMs) +
           gaugeCard('gemini-weekly', lang === 'zh' ? 'Gemini · 每周' : 'Gemini · Weekly', g.weeklyPct, g.weeklyResetAt, g.weeklyResetInMs) +
-          gaugeCard('3p-5h', 'Claude · 5h', tp.fiveHourPct, tp.fiveHourResetAt, tp.fiveHourResetInMs) +
-          gaugeCard('3p-weekly', lang === 'zh' ? 'Claude · 每周' : 'Claude · Weekly', tp.weeklyPct, tp.weeklyResetAt, tp.weeklyResetInMs) +
+          gaugeCard('3p-5h', 'Claude/GPT · 5h', tp.fiveHourPct, tp.fiveHourResetAt, tp.fiveHourResetInMs) +
+          gaugeCard('3p-weekly', lang === 'zh' ? 'Claude/GPT · 每周' : 'Claude/GPT · Weekly', tp.weeklyPct, tp.weeklyResetAt, tp.weeklyResetInMs) +
         '</div>';
     }
   }

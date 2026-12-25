@@ -22,7 +22,13 @@ if (existsSync(login)) {
     if (exe !== process.execPath) throw new Error('Unexpected executable');
     const command = args.join(' ');
     appendFileSync(join(os.homedir(), 'fixture-calls'), command + '\n');
-    if (command === 'usage') return { stdout: 'Gemini weekly 78%', stderr: '' };
+    if (process.env.AGY_TEST_EMPTY_QUOTA && ['usage --json', 'usage'].includes(command)) {
+      return { stdout: '', stderr: '' };
+    }
+    if (command === 'usage --json') {
+      const groups = [{ buckets: [{ id: 'gemini-weekly', remaining_fraction: 0.78 }] }];
+      return { stdout: JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } }), stderr: '' };
+    }
     if (command !== 'login --status') throw new Error('Unexpected AGY command');
     return { stdout: 'Signed in as ' + readFileSync(login, 'utf8') + ' (Google OAuth).', stderr: '' };
   };

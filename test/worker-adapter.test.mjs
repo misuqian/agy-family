@@ -9,7 +9,7 @@ import { sha256Hex } from '../packages/server-core/src/crypto.mjs';
 import { makeStepMetadata } from './fixtures/usage.mjs';
 import { buildSyncPayload, fetchMemberIdentity } from '../packages/core/src/sync.mjs';
 import { createApp, pruneStaleRecords, SERVER_VERSION } from '../packages/server-core/src/index.mjs';
-import { ensureSchema } from '../packages/server-core/src/schema.mjs';
+import { ensureSchema, ensureSchemaVersioned } from '../packages/server-core/src/schema.mjs';
 import workerEntry, { createD1Adapter } from '../packages/worker/src/index.mjs';
 
 // Realistic Cloudflare D1 binding shim backed by node:sqlite (including d1.batch() + query counters)
@@ -69,6 +69,33 @@ function createMockD1Binding() {
     },
   };
 }
+
+test('a 0023 D1 database preserves devices when upgrading client commit storage via SQL or cold start', async t => {
+  const root = new URL('../packages/worker/migrations/', import.meta.url);
+  for (const viaSql of [true, false]) {
+    const DB = createMockD1Binding();
+    t.after(() => DB.close());
+    const apply = file => DB.exec(readFileSync(new URL(file, root), 'utf8'));
+    readdirSync(root).filter(f => f.endsWith('.sql') && f < '0024').sort().forEach(apply);
+    const db = createD1Adapter(DB);
+    DB.exec(`
+      INSERT INTO settings(key, value, updated_at) VALUES ('schema_version', '2026-12-21.1', 1);
+      INSERT INTO members(id, name, token_hash, created_at) VALUES ('m', 'Member', 'hash', 1);
+      INSERT INTO member_devices(member_id, device_id, client_version, first_seen_at, last_seen_at)
+        VALUES ('m', 'pc', '0.7.24', 1, 2);
+    `);
+    if (viaSql) apply('0024_client_commit_hash.sql');
+    assert.equal(await ensureSchemaVersioned(db), true);
+    const row = await db.get("SELECT * FROM member_devices WHERE member_id='m' AND device_id='pc'");
+    assert.equal(row.client_version, '0.7.24');
+    assert.equal(row.first_seen_at, 1);
+    assert.equal(row.client_commit_hash, null);
+    const hash = 'a'.repeat(40);
+    await db.run('UPDATE member_devices SET client_commit_hash = ?', [hash]);
+    assert.equal(await ensureSchemaVersioned(db), false);
+    assert.equal((await db.get('SELECT client_commit_hash FROM member_devices')).client_commit_hash, hash);
+  }
+});
 
 test('D1 migration preserves old fork totals until the bound account can correct them (#34)', async t => {
   const migrations = new URL('../packages/worker/migrations/', import.meta.url);
@@ -159,9 +186,10 @@ test('Cloudflare Worker D1 adapter runs schema once per isolate, batches sync wr
               hourMs: Math.floor(Date.now() / 3_600_000) * 3_600_000,
               source: 'desktop',
               model: 'Claude Sonnet 4.6',
-              inputTokens: 500_000,
+              inputTokens: 400_000,
               outputTokens: 50_000,
-              cacheReadTokens: 0,
+              thinkingTokens: 25_000,
+              cacheReadTokens: 1_000_000,
               steps: 4,
             },
           ],
@@ -178,6 +206,10 @@ test('Cloudflare Worker D1 adapter runs schema once per isolate, batches sync wr
     const board = await boardRes.json();
     assert.equal(board.boardTitle, 'Worker Test Family');
     assert.equal(board.summary.totalUsd, 2.25);
+    assert.equal(board.summary.totalTokens, 1_450_000);
+    assert.equal(board.tokenSpeedPrediction.sampleTokens, 450_000);
+    assert.equal(board.tokenSpeedPrediction.sampleOutputTokens, 50_000);
+    assert.equal(board.tokenSpeedPrediction.sampleCacheReadTokens, 1_000_000);
     assert.equal(board.members.length, 1);
 
     // Schema migration MUST have been cached per isolate across all 4 requests!
@@ -628,6 +660,61 @@ test('device slot recovery on invite rotation & single-device removal, no-op quo
   assert.equal(lookupRates('gemini-4-hydrogen', { customPricing: null, pricingCache: cache, useLocalSources: false }).input, 1.5);
   assert.equal(lookupRates('totally-unlisted-9999', { useLocalSources: false, fallback: false }), null);
   assert.equal(lookupRates('totally-unlisted-9999', { useLocalSources: false, fallback: true }).isFallback, true);
+});
+
+test('daily totals above 2^31 count cached input once and keep Carbon weighting out of token counts and speed', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-family-totals-'));
+  const DB = createMockD1Binding();
+  t.after(() => { DB.close(); rmSync(home, { recursive: true, force: true }); });
+  const hour = Date.UTC(2026, 11, 25, 10);
+  const now = hour + 30 * 60_000;
+  const dir = join(home, '.gemini', 'antigravity-ide', 'conversations');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, 'usage.db'));
+  try {
+    db.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB); BEGIN');
+    const insert = db.prepare('INSERT INTO steps VALUES (15, 3, ?)');
+    for (let h = 0; h < 5; h++) {
+      for (let i = 0; i < 1000; i++) {
+        insert.run(makeStepMetadata({
+          tsMs: hour - h * 3_600_000 + i * 1000, modelEnum: 1438,
+          input: 28_316, output: 3_116, cacheRead: 449_478, thinking: 2_094,
+        }));
+      }
+    }
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+  const app = createApp({ db: createD1Adapter(DB), nowFn: () => now, adminKey: 'test-admin' });
+  const request = async (path, body, headers = {}) => {
+    const res = await app(new Request('https://board.test/api/' + path, {
+      method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    }));
+    assert.ok(res.ok, path + ' returned ' + res.status);
+    return res.json();
+  };
+  const email = 'member@example.com';
+  const emailHash = await sha256Hex(email);
+  const { member, token } = await request('admin/members', { name: 'Member', email, usageSince: null }, { 'X-Admin-Key': 'test-admin' });
+  const { payload } = await buildSyncPayload({
+    home, now, deviceId: 'desktop01', expectedEmailHash: emailHash, activeEmailHash: emailHash, fullSync: true,
+  });
+  const total = 5 * 480_910_000;
+  assert.equal(payload.odometer.allTimeTokens, total);
+  assert.equal(payload.buckets.length, 5);
+  for (let i = 0; i < 2; i++) await request('sync', payload, { Authorization: 'Bearer ' + token });
+  const board = await request('board?period=today');
+  const detail = await request('board/member/' + member.id + '?period=today');
+  assert.equal(board.summary.totalTokens, total);
+  assert.equal(board.members[0].usedTokens, total);
+  assert.equal(board.members[0].steps, 5000);
+  assert.equal(board.members[0].cacheHitPct, 94.1);
+  assert.equal(detail.periodTokens, total);
+  assert.equal(board.hourly.reduce((sum, row) => sum + row.tokens, 0), total);
+  assert.equal(board.modelBreakdown.reduce((sum, row) => sum + row.tokens, 0), total);
+  assert.equal(board.tokenSpeedPrediction.sampleTokens, 31_432_000);
 });
 
 test('family start in UTC+8 filters SQLite steps before aggregation and recalculates the first hour on D1', async t => {

@@ -106,7 +106,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
   <section class="kpi-grid">
     <button type="button" class="kpi-card clickable" id="masterQuotaBtn">
       <div class="kpi-head">
-        <span id="kpiMasterTitle" data-i18n="kpiMaster">主号订阅额度</span>
+        <span id="kpiMasterTitle" data-i18n="kpiMaster">官方剩余额度</span>
         <span id="kpiMasterMeta" class="mono" style="font-size:11px;color:var(--primary)" data-i18n="bindMasterLink">立即同步</span>
       </div>
       <div id="kpiMasterBody">
@@ -118,13 +118,13 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
     <div class="kpi-card">
       <div class="kpi-head">
         <span id="heroEyebrow" data-i18n="heroSpend">今日家庭组总用量</span>
-        <span class="mono" id="heroTokenRate" style="color:var(--muted)"></span>
         <span class="mono" id="heroPacingReset" style="color:var(--muted)"></span>
       </div>
       <div class="kpi-val-row">
         <div class="kpi-val" id="heroTotalUsd">0 Tokens</div>
         <span class="delta-badge mono" id="heroDeltaBadge" style="display:none"></span>
       </div>
+      <div class="kpi-sub mono" id="heroTokenRate"></div>
       <div class="kpi-sub mono" id="heroCapContext"></div>
     </div>
 
@@ -169,7 +169,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
             <tr id="memberTableHead">
               <th class="sortable" data-sort="active"><span data-i18n="colMember">家庭成员</span><span class="sort-ind"></span></th>
               <th class="col-cap sortable" data-sort="cap"><span data-i18n="colCap">分配份额与进度</span><span class="sort-ind"></span></th>
-              <th class="col-share c sortable active-sort" data-sort="usd"><span data-i18n="colUsd">已上报用量占比</span><span class="sort-ind">↓</span></th>
+              <th class="col-share c sortable active-sort" data-sort="usd"><span data-i18n="colUsd">已上报费用占比</span><span class="sort-ind">↓</span></th>
               <th class="col-tok c sortable" data-sort="tokens"><span data-i18n="colTokens">Tokens / 轮次</span><span class="sort-ind"></span></th>
               <th class="col-model c" data-i18n="colMix">主要模型与端</th>
             </tr>

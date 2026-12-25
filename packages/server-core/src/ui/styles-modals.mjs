@@ -2538,7 +2538,7 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
   }
   .mq-row {
     display: grid;
-    grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: 6.4em minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
     gap: 8px;
     font-size: 11px;
@@ -2706,7 +2706,7 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
     .kpi-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .kpi-card { padding: 11px 13px; }
     .kpi-val { font-size: 22px; }
-    .mq-row { grid-template-columns: 42px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+    .mq-row { grid-template-columns: 6.4em minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
     .panel-head { padding: 9px 12px; }
     .ribbon-strip { padding: 8px 12px; }
     .legend-list { gap: 4px 10px; font-size: 11px; }

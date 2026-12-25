@@ -12,11 +12,10 @@ function round(value, digits = 3) {
 }
 
 /**
- * Estimate current token throughput from hourly buckets.
- * Current-hour data is preferred because it best represents the active pace.
- * When the current hour is empty, the function falls back to a six-hour wall
- * clock average and marks the result stale when the last bucket is older than
- * one hour.
+ * Average new input and output over wall-clock time. Board totals also include
+ * cache reads, which must be removed before choosing the active sample.
+ * We don't have generation durations. With no current-hour activity, use
+ * complete hours so both edges of the sample align with the available data.
  */
 export function computeTokenSpeedPrediction(
   hourly = [],
@@ -29,22 +28,27 @@ export function computeTokenSpeedPrediction(
   }
 
   const currentHourMs = Math.floor(endMs / HOUR_MS) * HOUR_MS;
-  const fallbackMs = Math.max(HOUR_MS, Number(fallbackWindowMs) || TOKEN_SPEED_FALLBACK_WINDOW_MS);
-  const fallbackStartMs = endMs - fallbackMs;
+  const fallbackHours = Math.max(1, Math.round((Number(fallbackWindowMs) || TOKEN_SPEED_FALLBACK_WINDOW_MS) / HOUR_MS));
+  const fallbackMs = fallbackHours * HOUR_MS;
+  const fallbackStartMs = currentHourMs - fallbackMs;
   const rows = (Array.isArray(hourly) ? hourly : [])
-    .map((row) => ({
-      hourMs: Number(row?.hourMs),
-      tokens: Math.max(0, Number(row?.tokens) || 0),
-    }))
+    .map((row) => {
+      const cacheReadTokens = Math.max(0, Number(row?.cacheReadTokens) || 0);
+      return {
+        hourMs: Number(row?.hourMs),
+        tokens: Math.max(0, (Number(row?.tokens) || 0) - cacheReadTokens),
+        outputTokens: Math.max(0, Number(row?.outputTokens) || 0),
+        cacheReadTokens,
+      };
+    })
     .filter((row) => Number.isFinite(row.hourMs) && row.hourMs >= fallbackStartMs && row.hourMs <= currentHourMs)
     .sort((a, b) => a.hourMs - b.hourMs);
 
   const current = rows.find((row) => row.hourMs === currentHourMs);
   const lastActive = rows.filter((row) => row.tokens > 0).at(-1) || null;
   const useCurrentHour = Boolean(current && current.tokens > 0);
-  const sampleTokens = useCurrentHour
-    ? current.tokens
-    : rows.reduce((sum, row) => sum + row.tokens, 0);
+  const sample = useCurrentHour ? [current] : rows.filter(row => row.hourMs < currentHourMs);
+  const sampleTokens = sample.reduce((sum, row) => sum + row.tokens, 0);
   if (sampleTokens <= 0) {
     return {
       tokensPerSecond: null,
@@ -52,7 +56,7 @@ export function computeTokenSpeedPrediction(
       tokensPerHour: null,
       projectedTokens24h: null,
       sampleTokens: 0,
-      sampleWindowMs: useCurrentHour ? Math.max(60_000, endMs - currentHourMs) : fallbackMs,
+      sampleWindowMs: fallbackMs,
       lastActivityAt: null,
       stale: false,
       confidence: 'none',
@@ -71,9 +75,11 @@ export function computeTokenSpeedPrediction(
     tokensPerHour: Math.round(tokensPerSecond * 3600),
     projectedTokens24h: Math.round(tokensPerSecond * 24 * 3600),
     sampleTokens,
+    sampleOutputTokens: sample.reduce((sum, row) => sum + row.outputTokens, 0),
+    sampleCacheReadTokens: sample.reduce((sum, row) => sum + row.cacheReadTokens, 0),
     sampleWindowMs,
     lastActivityAt,
     stale,
-    confidence: useCurrentHour ? 'current-hour' : (stale ? 'stale' : 'rolling-6h'),
+    confidence: useCurrentHour ? 'current-hour' : (stale ? 'stale' : `rolling-${fallbackHours}h`),
   };
 }

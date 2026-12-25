@@ -626,7 +626,8 @@ function normalizeBucketEntry(raw, observedAt, defaultSource = '') {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
   const f = Number(value);
   if (!Number.isFinite(f) || f < 0 || f > (fraction == null ? 100 : 1)) return null;
-  const clamped = Math.round((f > 1 ? f / 100 : f) * 10_000) / 10_000;
+  // Keep the JSON fraction intact until the final percentage is displayed.
+  const remainingFraction = f > 1 ? f / 100 : f;
   const rawReset = raw.reset_ts ?? raw.resetAt ?? raw.reset_time ?? raw.resetTime ?? null;
   let resetTime = null;
   let resetTs = null;
@@ -638,7 +639,7 @@ function normalizeBucketEntry(raw, observedAt, defaultSource = '') {
     }
   }
   return {
-    remainingFraction: clamped,
+    remainingFraction,
     ...(resetTime ? { resetTime } : {}),
     ...(resetTs ? { resetTs } : {}),
     observedAt: Math.min(Number(raw.observedAt) || observedAt, observedAt),
@@ -662,7 +663,7 @@ function pickFresherQuotaBucket(incoming, cached, now) {
   const caTs = cached.resetTs || null;
   if (inTs && caTs) {
     if (caTs > inTs + RESET_TOLERANCE_MS) return cached;
-    if (inTs > caTs + RESET_TOLERANCE_MS) return incoming;
+    if (inTs > caTs + RESET_TOLERANCE_MS || incoming.observedAt > cached.observedAt) return incoming;
     return cached.remainingFraction < incoming.remainingFraction - 1e-6 ? cached : incoming;
   }
   if (!inTs && caTs && caTs > now && incoming.remainingFraction >= 0.999 && cached.remainingFraction < 0.999) {
@@ -678,13 +679,19 @@ function pickFresherQuotaBucket(incoming, cached, now) {
 
 // The CLI may return only one pool. Keep other unexpired readings for this
 // account with their own observation times, never with the new timestamp.
-export function mergeUsageBuckets(incoming, previous, now) {
+export function mergeUsageBuckets(incoming, previous, now, { observedAt = now, textFallback = false } = {}) {
   const merged = {};
   const previousAt = Number(previous?.observedAt || previous?.updatedAt);
   for (const { id } of QUOTA_WINDOWS) {
-    const next = normalizeBucketEntry(incoming?.[id], now, 'agy-usage');
+    const next = normalizeBucketEntry(incoming?.[id], observedAt, 'agy-usage');
     const cached = previous?.source === 'agy-usage' && previousAt > 0
       ? normalizeBucketEntry(previous.buckets?.[id], previousAt, 'agy-usage') : null;
+    // The text table truncates resets to minutes. Keep the exact JSON reset
+    // for that minute so a lower balance isn't rejected as an older cycle.
+    if (textFallback && next?.resetTs && cached?.resetTs && next.resetTs === Math.floor(cached.resetTs / 60_000) * 60_000) {
+      next.resetTs = cached.resetTs;
+      next.resetTime = cached.resetTime;
+    }
     const bucket = pickFresherQuotaBucket(next, cached, now);
     if (bucket) merged[id] = bucket;
   }

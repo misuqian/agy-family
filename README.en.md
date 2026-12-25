@@ -4,15 +4,15 @@
 
 [简体中文](./README.md) · **English**
 
-> This version reads numeric usage data from local conversation databases. It uses only two official read-only AGY commands. Account checks run through `agy login --status`, and quota refreshes run through `agy usage`. Joining a family group attempts to register only Stop and PreInvocation hooks. Run `agy-family hook install` if that automatic installation fails.
+> This version reads numeric usage data from local conversation databases. Account checks use `agy login --status`. Quota refreshes prefer `agy usage --json` and fall back to one `agy usage` call if JSON is unavailable. Joining a family group attempts to register only Stop and PreInvocation hooks. Run `agy-family hook install` if that automatic installation fails.
 >
-> The project does not install StatusLine, read OAuth or refresh tokens, access Keychain or Credential Manager, read AGY credential files, call Cloud Code, use `agy -p`, use `agy --settings`, or use `agy usage --json`.
+> The project does not install StatusLine, read OAuth or refresh tokens, access Keychain or Credential Manager, read AGY credential files, call Cloud Code, use `agy -p`, or use `agy --settings`.
 
 ## Features
 
 - Reads local timestamps, models, token counts, and estimated cost fields only.
 - Attributes each record by its timestamp before sending hourly usage to the family board.
-- Shows Token/s and hourly projection estimates from aggregated dashboard buckets.
+- Estimates new input and output tokens per second and per hour, excluding cache reads. The board uses the current hour or the previous six complete hours. Total usage includes cache reads.
 - Requires a bound Google email when inviting a member.
 - Verifies the current account before join and rejects a mismatched account.
 - Merges consecutive local account windows and keeps account logs locally.
@@ -25,19 +25,26 @@
 | Purpose | Allowed command |
 | --- | --- |
 | Account check | `agy login --status` |
-| Quota refresh | `agy usage` |
+| Quota refresh | `agy usage --json` first, then `agy usage` once if JSON is unavailable |
 
-No other AGY command is used for account identity or quota collection.
+Rate limits, permission or subscription errors, timeouts and detected account changes stop the refresh. Verified local usage can still sync if quota collection fails.
+
+## Reading the dashboard
+
+- The official balance card shows weekly and five-hour balances separately for Gemini and Claude/GPT. The JSON fields `remaining_fraction` and `reset_time` take precedence over rounded display text. Each reading is timestamped in milliseconds when the successful command starts. The reset time comes from AGY.
+- Weekly usage is allocated by weighted reference cost within each pool. Carbon defaults to an estimated 3× weight based on [upstream observations](https://github.com/xy-tuoren/agy-family/issues/50#issuecomment-7883320954). Managers can adjust it under Quotas & rules → Reference pricing. API prices, total tokens and official balances stay unchanged. For example, if Gemini has 80.3% left and one member provisionally accounts for all 19.7% consumed, that member has used about 26.3% of a 75% allocation. Backfills can change this estimate. Five-hour balances are displayed separately.
+- A single contributor accounts for 100% of reported costs. Without a weekly reading the board shows “Weekly quota pending” and that share alone causes no overage. Explicit zero allocations, separate cost caps and Credits pools retain their own rules.
+- If a weekly pool shows “Pending”, expand a member to see why. Run `agy-family sync --full --days 31` on the device that used that pool to backfill missing records, or `agy-family sync --refresh-quota` for a stale balance. Shares recalculate automatically for each pool.
 
 ## Hook behavior
 
-Joining a family group attempts to install the hooks automatically. If installation fails, retry manually.
+Joining verifies the account and reuses a matching weekly reading collected within two hours if the window has not reset. Otherwise the first sync requests a live reading. Join also installs the hooks automatically. If installation fails, retry manually.
 
 ```sh
 agy-family hook install
 ```
 
-Each Stop hook immediately counts tokens and estimates costs from local SQLite records. For a matching account, the client saves outstanding usage locally for the next upload. On the first Stop, after five minutes, or once additional local reference cost reaches 1% of the known family daily budget, the hook checks the AGY account and starts a batch upload. The threshold is an estimate. A quiet period produces no scheduled upload. Run `agy-family sync` to send the last batch manually.
+Each Stop hook immediately counts tokens and estimates costs from local SQLite records. For a matching account, the client saves outstanding usage locally for the next upload. On the first Stop, after five minutes, or once additional local reference cost reaches 1% of the known family daily budget, the hook checks the AGY account and starts a batch upload. The threshold is an estimate. Each eligible batch requests one live quota refresh per matching account, shared across manager and member roles. Ordinary `sync` and `sync --watch` attach available cached readings with their original observation times. A bound manager can also pick up a pending refresh request from the dashboard. After upgrading the CLI, existing members can run `agy-family sync --refresh-quota` without rejoining. A quiet period produces no scheduled upload. Run `agy-family sync` to send the last batch manually.
 
 The dashboard's watch and quiet sync interval (15–3600 seconds, default 180) affects `sync --watch`, ordinary `sync --quiet` attempts and board presence. Stop independently applies the five-minute and 1% rules.
 
@@ -108,13 +115,32 @@ agy-family doctor --offline --json
 
 Node.js `>=22.13.0` is required. Add npm's global bin directory to `PATH` if the shell cannot find `agy-family`.
 
+### Update a source checkout
+
+| Action | Command |
+| --- | --- |
+| Sync with cached quota | `agy-family sync` |
+| Refresh quota and sync | `agy-family sync --refresh-quota` |
+| Update the CLI and sync | `agy-family sync --update` |
+| Update and refresh quota | `agy-family sync --update --refresh-quota` |
+
+Only an explicit `sync --update` fetches the current branch from the misuqian/agy-family origin. A clean checkout and fast-forward are required. On failure the CLI reports an error, syncs the existing revision and exits with a nonzero status. With `--watch` the update runs once at startup. Older versions can run `git pull --ff-only` in the original checkout followed by `agy-family sync`.
+
+For a CLI linked to that checkout, the next Hook runs the updated code automatically. No reinstall or rejoin is needed. Restart any running `sync --watch` process. If the checkout moved, the Node executable changed paths or the CLI still points to an old copy, run `npm link`, `agy-family hook install` and `agy-family hook status` in the new checkout.
+
+Each device shows the first seven characters of the last reported agy-family commit. Click to copy the full hash. Uncommitted files do not change the hash. Unavailable hashes are omitted.
+
+### Installation prompt
+
 Give this prompt to an AI agent:
 
 ```text
 Clone https://github.com/misuqian/agy-family.git, enter the agy-family repository root, run `npm install -g .`, run `agy-family hook install`, then run `agy-family hook status` to confirm that the Stop and PreInvocation Hooks are installed.
 ```
 
-The CLI deploys the dashboard bundled with this checkout to the deployer's Cloudflare Workers and D1 account. For an existing deployment, reinstall from the updated repository with `npm install -g .`, verify the target with `agy-family host show` and redeploy. Updating local files alone leaves the live board unchanged.
+### Cloudflare and local hosting
+
+The CLI deploys the dashboard bundled with this checkout to the deployer's Cloudflare Workers and D1 account. For an existing deployment, verify the target with `agy-family host show` and redeploy with `agy-family deploy`. Updating local files alone leaves the live board unchanged.
 
 ```sh
 agy-family deploy
@@ -130,6 +156,6 @@ Docker users can build from the checkout with `bash scripts/docker-deploy.sh`.
 
 ## Privacy and outbound requests
 
-- The board stores the invited email and hash. Sync sends account status, hourly usage, a device identifier, version, counters, pseudonymous session totals and optional matching quota snapshots. The server can record request IPs. Other account emails and their hashes stay on the device. No prompts, replies, code, paths or AGY credentials are uploaded.
+- The board stores the invited email and hash. Sync sends account status, hourly usage, a device identifier, version, agy-family commit hash, counters, pseudonymous session totals and optional matching quota snapshots. The server can record request IPs. Other account emails and their hashes stay on the device. No prompts, replies, code, paths or AGY credentials are uploaded.
 - The dashboard makes no release queries. Cloudflare observability is enabled by default. The server and CLI fetch public prices from models.dev or the LiteLLM price list on GitHub via GET without member data.
 - Optional notification webhooks may receive member names, partial device identifiers and usage or integrity alerts. Manual deployment hooks require confirmation and can use a separate deployment token. Neither is required for CLI deployment.

@@ -8,6 +8,7 @@ import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { QUOTA_WINDOWS } from '../../../core/src/quota-windows.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
+import { normalizeCommitHash } from '../../../core/src/version.mjs';
 import { randomId, sha256Hex } from '../crypto.mjs';
 import {
   ARCHIVED_DEVICE_ID,
@@ -292,14 +293,14 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
             deviceId,
             'version.blocked',
             'warn',
-            `${member.name} 的设备 #${deviceId.slice(-4)} 使用 ${verLbl} 客户端尝试同步，低于家庭组最低版本门禁 v${minClientVer}，已被拒绝。请提示该成员运行 agy-family update 升级。`,
+            `${member.name} 的设备 #${deviceId.slice(-4)} 使用 ${verLbl} 客户端尝试同步，低于家庭组最低版本门禁 v${minClientVer}，已被拒绝。请提示该成员运行 agy-family sync --update 升级。`,
             now,
           ],
         );
       }
       return jsonRes(
         {
-          error: `Client version ${incomingClientVer || 'unknown'} is below the family minimum (v${minClientVer}). Run: agy-family update`,
+          error: `Client version ${incomingClientVer || 'unknown'} is below the family minimum (v${minClientVer}). Run: agy-family sync --update`,
           code: 'CLIENT_VERSION_TOO_OLD',
           updateRequired: true,
           minClientVersion: minClientVer,
@@ -400,6 +401,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
 
     const clientKind = body.client?.kind === 'extension' ? 'extension' : 'cli';
     const clientVersion = String(body.client?.version || '').slice(0, 24);
+    const clientCommitHash = normalizeCommitHash(body.client?.commitHash) || null;
     const clientPlatform = normalizeClientPlatform(body.client?.platform);
     const syncIp = extractClientIp(request);
     const syncGeo = extractClientGeo(request);
@@ -1019,6 +1021,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         clientPlatform,
         clientKind,
         deviceVersionToStore,
+        clientCommitHash,
         syncIp,
         syncGeo.country,
         syncGeo.city,

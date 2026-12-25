@@ -23,7 +23,8 @@ export const MAX_FAMILY_MEMBERS = 6;
 // 2026-12-18.1 = member_devices.downgraded_at & retired_at, one-time device backfill, and composite query indexes.
 // 2026-12-20.1 = one-time Gemini pool watermark/solo calibration for built-in Carbon 3x quotaMultiplier (#50).
 // 2026-12-21.1 = weekly_pool_snapshots table for pre-reset per-pool usage snapshots & inverse rebalancing.
-export const SCHEMA_VERSION = '2026-12-21.1';
+// 2026-12-25.1 = optional client source commit per device.
+export const SCHEMA_VERSION = '2026-12-25.1';
 export const SCHEMA_VERSION_SETTING_KEY = 'schema_version';
 export const QUOTA_REFRESH_KEY = 'master_quota_refresh';
 export const DEVICES_BACKFILLED_KEY = 'devices_backfilled_v1';
@@ -171,6 +172,7 @@ export const SCHEMA_STATEMENTS = Object.freeze([
     platform TEXT,
     client_kind TEXT,
     client_version TEXT,
+    client_commit_hash TEXT,
     last_ip TEXT,
     last_country TEXT,
     last_city TEXT,
@@ -343,6 +345,7 @@ const LEGACY_COLUMN_MIGRATIONS = Object.freeze([
     [
       ['downgraded_at', 'ALTER TABLE member_devices ADD COLUMN downgraded_at INTEGER'],
       ['retired_at', 'ALTER TABLE member_devices ADD COLUMN retired_at INTEGER'],
+      ['client_commit_hash', 'ALTER TABLE member_devices ADD COLUMN client_commit_hash TEXT'],
     ],
   ],
 ]);

@@ -99,13 +99,23 @@ function readLastResult(home, cfg) {
 function quotaReminderText(result, totals) {
   const member = result?.member || {};
   const status = member.quotaStatus;
-  const used = member.quotaUsedPct ?? member.sharePct ?? 0;
   const quota = member.quotaPct ?? 100;
   const name = safeText(member.name || '成员', 60);
   const localUsd = Number(totals?.usd || 0).toFixed(2);
-  if (status === 'over') return `${name} 已超过家庭组额度（${used}% / ${quota}%），本机累计约 $${localUsd}。`;
-  if (status === 'warn') return `${name} 即将达到家庭组额度（${used}% / ${quota}%），本机累计约 $${localUsd}。`;
-  return '';
+  if (member.quotaMode === 'relative' && member.sharePct != null) {
+    return `${name} 的组内已上报费用占比为 ${member.sharePct}%，超过分配目标 ${quota}%。本机累计约 $${localUsd}。`;
+  }
+  const model = member.limitingQuotaPool === 'thirdParty' ? 'Claude/GPT ' : member.limitingQuotaPool === 'gemini' ? 'Gemini ' : '';
+  const pool = member.quotaMode === 'subscription'
+    ? model + '周池'
+    : '家庭额度池';
+  const progress = quota === 0
+    ? '未分配额度，已产生用量'
+    : member.quotaUsedPct != null
+      ? `个人限额已用 ${member.quotaUsedPct}%（分配比例 ${quota}%）`
+      : `分配比例 ${quota}%`;
+  const alert = status === 'over' ? '已超额' : '接近上限';
+  return `${name} ${pool}${alert}，${progress}。本机累计约 $${localUsd}。`;
 }
 
 export function maybeShowQuotaReminder({ home = homedir(), cfg, result = null, totals = null, now = Date.now(), platform = process.platform, notify = showLocalQuotaReminder } = {}) {

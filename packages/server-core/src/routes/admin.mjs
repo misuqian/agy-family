@@ -261,6 +261,7 @@ export async function handleAdminRoute({ request, url, path, now, ctx }) {
         platform: d.platform || '',
         clientKind: d.client_kind || '',
         clientVersion: d.client_version || '',
+        clientCommitHash: d.client_commit_hash || null,
         lastIp: d.last_ip || '',
         lastCountry: d.last_country || '',
         lastCity: d.last_city || '',

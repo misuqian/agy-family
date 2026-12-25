@@ -392,13 +392,14 @@ export async function runBatchRead(db, statements = []) {
 }
 
 export const UPSERT_MEMBER_DEVICE_SQL = `INSERT INTO member_devices
-  (member_id, device_id, platform, client_kind, client_version, last_ip, last_country, last_city, last_seen_at, first_seen_at, downgraded_at, retired_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+  (member_id, device_id, platform, client_kind, client_version, client_commit_hash, last_ip, last_country, last_city, last_seen_at, first_seen_at, downgraded_at, retired_at)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
  ON CONFLICT (member_id, device_id)
  DO UPDATE SET
    platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE member_devices.platform END,
    client_kind = excluded.client_kind,
    client_version = CASE WHEN excluded.client_version != '' THEN excluded.client_version ELSE member_devices.client_version END,
+   client_commit_hash = excluded.client_commit_hash,
    last_ip = CASE WHEN excluded.last_ip != '' AND excluded.last_ip != 'local' THEN excluded.last_ip ELSE COALESCE(member_devices.last_ip, excluded.last_ip) END,
    last_country = CASE WHEN excluded.last_country != '' THEN excluded.last_country ELSE member_devices.last_country END,
    last_city = CASE WHEN excluded.last_city != '' THEN excluded.last_city ELSE member_devices.last_city END,

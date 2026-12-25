@@ -53,16 +53,16 @@ export function renderVersionReports(reports, collapsible = true) {
       return card + '<div class="ver-rec-warn-note">' + esc(zh ? '请先人工核对设备标识后再操作。' : 'Verify device identity before continuing.') + '</div></div>';
     }
     const guide = zh
-      ? '请先让我用 agy-family info 核对本机设备标识末尾为 ' + suffix + '。上次上报版本为 ' + version + '，家庭最低要求为 ' + minimum + '。用 agy-family --version 检查实际版本。如果低于要求，征得我同意后运行 agy-family update。再次检查版本，达标后运行 agy-family sync 验证。若失败，请告诉我失败在哪一步。'
-      : 'Ask me to confirm with agy-family info that this device ID ends in ' + suffix + '. Reported version: ' + version + '. Family minimum: ' + minimum + '. Check agy-family --version. If below the minimum, ask my permission before running agy-family update. Check the version again, then run agy-family sync to verify. Report the failed step if any.';
+      ? '请先让我用 agy-family info 核对本机设备标识末尾为 ' + suffix + '。上次上报版本为 ' + version + '，家庭最低要求为 ' + minimum + '。用 agy-family --version 检查实际版本。如果低于要求，征得我同意后运行 agy-family sync --update。核对更新后版本和同步结果。旧版不支持该参数时，在原源码目录运行 git pull --ff-only、npm install -g . 和 agy-family sync。'
+      : 'Ask me to confirm with agy-family info that this device ID ends in ' + suffix + '. Reported version: ' + version + '. Family minimum: ' + minimum + '. Check agy-family --version. If below the minimum, ask my permission before running agy-family sync --update. Verify the version and sync result. If the flag is unavailable, run git pull --ff-only, npm install -g . and agy-family sync from the original checkout.';
     return card +
       '<div class="ver-rec-foot">' +
         '<div class="ver-rec-cmd-line">' +
           '<span class="ver-rec-cmd-lbl">' + esc(zh ? '目标设备运行' : 'Run on device') + '</span>' +
-          '<code class="ver-rec-code mono">agy-family update</code>' +
+          '<code class="ver-rec-code mono">agy-family sync --update</code>' +
         '</div>' +
         '<div class="ver-rec-actions">' +
-          '<button type="button" class="btn btn-sm" data-recovery-copy="agy-family update">' + copySvg + '<span>' + esc(zh ? '复制更新命令' : 'Copy command') + '</span></button>' +
+          '<button type="button" class="btn btn-sm" data-recovery-copy="agy-family sync --update">' + copySvg + '<span>' + esc(zh ? '复制更新命令' : 'Copy command') + '</span></button>' +
           '<button type="button" class="btn btn-sm" data-recovery-copy="' + esc(guide) + '">' + aiSvg + '<span>' + esc(zh ? '复制 AI 说明' : 'Copy AI guide') + '</span></button>' +
         '</div>' +
       '</div></div>';

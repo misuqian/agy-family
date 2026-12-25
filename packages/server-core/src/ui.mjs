@@ -70,7 +70,7 @@ export function renderDashboardHtml({
 
 // External assets are immutable. Rotate their URLs even when the package version stays the same.
 export function dashboardAssetId(cleanVer) {
-  return cleanVer + '-ui2';
+  return cleanVer + '-ui3';
 }
 
 function buildDashboardHtmlDoc({ safeTitle, cleanVer, externalAssets }) {

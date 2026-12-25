@@ -14,11 +14,11 @@ const DEFAULT_SERVER_VERSION = ${JSON.stringify(String(serverVersion || SERVER_V
 const safeVersion = ${safeVersion.toString()};
 const renderVersionReports = ${renderVersionReports.toString()};
 document.addEventListener('click', async (event) => {
-  const button = event.target.closest('[data-recovery-copy]');
+  const button = event.target.closest('[data-recovery-copy], [data-commit-hash]');
   if (!button) return;
   try {
-    await copyText(button.dataset.recoveryCopy);
-    showToast(lang === 'zh' ? '已复制' : 'Copied');
+    await copyText(button.dataset.commitHash || button.dataset.recoveryCopy);
+    showToast(button.dataset.commitHash ? (lang === 'zh' ? '已复制完整提交号' : 'Full commit hash copied') : (lang === 'zh' ? '已复制' : 'Copied'));
   } catch {
     showToast(lang === 'zh' ? '复制失败' : 'Copy failed', 'err');
   }
@@ -30,10 +30,10 @@ const I18N = {
     today: '今日', week: '近 7 天', cycle: '本周期', days30: '30 天',
     srcAll: '全部', srcIde: '桌面 IDE', chart24h: '24 小时', chartDaily: '按日走势',
     guideBtn: '加入指南', admin: '家庭组管理', exportCsv: '导出 CSV', lock: '锁定退出',
-    heroSpend: '家庭组总用量', kpiQuota: '配额状态', kpiCache: '缓存命中与端侧', kpiMaster: '主号订阅额度', bindMasterLink: '立即同步',
+    heroSpend: '家庭组总用量', kpiQuota: '配额状态', kpiCache: '缓存命中与端侧', kpiMaster: '官方剩余额度', bindMasterLink: '立即同步',
     membersPanelTitle: '成员配额与已上报用量',
-    colMember: '家庭成员', colCap: '分配份额与进度', colUsd: '已上报用量占比', colTokens: 'Tokens / 轮次', colMix: '主要模型与端',
-    reportedShareHelp: '按当前筛选范围内已上报用量的参考费用计算。',
+    colMember: '家庭成员', colCap: '分配份额与进度', colUsd: '已上报费用占比', colTokens: 'Tokens / 轮次', colMix: '主要模型与端',
+    reportedShareHelp: '按当前筛选范围内已上报的 API 参考费用计算占比，不含周池分摊倍率。',
     hourlyTitle: '最近 24 小时用量占比节律',
     modelTitle: '模型使用占比', modelSub: '三级缓存定价 · 金额仅作参考',
     pricingTierLbl: '模型参考单价与额度倍率（自定义 / models.dev / 内置）',
@@ -106,10 +106,10 @@ const I18N = {
     today: 'Today', week: '7 days', cycle: 'Cycle', days30: '30 days',
     srcAll: 'All', srcIde: 'IDE', chart24h: '24h', chartDaily: 'Daily',
     guideBtn: 'How to join', admin: 'Manage family', exportCsv: 'Export CSV', lock: 'Lock',
-    heroSpend: 'Family group usage', kpiQuota: 'Quota status', kpiCache: 'Cache & clients', kpiMaster: 'Master subscription', bindMasterLink: 'Sync now',
+    heroSpend: 'Family group usage', kpiQuota: 'Quota status', kpiCache: 'Cache & clients', kpiMaster: 'Remaining quota', bindMasterLink: 'Sync now',
     membersPanelTitle: 'Member quotas & reported usage',
-    colMember: 'Family member', colCap: 'Quota & progress', colUsd: 'Share of reported usage', colTokens: 'Tokens / steps', colMix: 'Primary model & client',
-    reportedShareHelp: 'Calculated from the reference cost of usage reported in this view.',
+    colMember: 'Family member', colCap: 'Quota & progress', colUsd: 'Reported cost share', colTokens: 'Tokens / steps', colMix: 'Primary model & client',
+    reportedShareHelp: 'Share of reported API reference costs in this view, excluding weekly pool weights.',
     hourlyTitle: '24-hour usage share rhythm',
     modelTitle: 'Model usage share', modelSub: '3-tier pricing · USD as ref',
     pricingTierLbl: 'Model reference pricing & quota multipliers',
@@ -229,11 +229,19 @@ function compareSemver(a, b) {
   }
   return 0;
 }
-function renderClientVersionTag(kind, version) {
+function renderCommitTag(hash) {
+  if (!hash || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(hash)) return '';
+  const tip = (lang === 'zh' ? '点击复制 agy-family 提交号 ' : 'Copy agy-family commit ') + hash;
+  return '<button type="button" class="ntag ntag-ver commit-hash mono" data-commit-hash="' + esc(hash) +
+    '" aria-label="' + esc(tip) + '" title="' + esc(tip) + '">' +
+    '<svg width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5" fill="none" aria-hidden="true"><path d="M0 8h4m8 0h4"/><circle cx="8" cy="8" r="4"/></svg>' +
+    esc(hash.slice(0, 7)) + '</button>';
+}
+function renderClientVersionTag(kind, version, hash) {
   const ver = String(version || '').trim();
-  if (!ver) return '';
+  if (!ver) return renderCommitTag(hash);
   const label = kind === 'extension' ? (lang === 'zh' ? '插件 ' : 'IDE ') : kind === 'cli' ? 'CLI ' : '';
-  return '<span class="ntag ntag-ver mono">' + esc(label + 'v' + ver) + '</span>';
+  return '<span class="ntag ntag-ver mono">' + esc(label + 'v' + ver) + '</span>' + renderCommitTag(hash);
 }
 function formatPendingMembersShort(names, maxNames) {
   const arr = Array.isArray(names)
@@ -462,7 +470,7 @@ function quotaWindowInfo(mq, key) {
   const zh = lang === 'zh';
   const origin = mq.windowSource?.[key] || mq.source;
   const source = ({
-    'agy-usage': 'agy usage', manual: zh ? '手动录入' : 'Manual',
+    'agy-usage': 'AGY CLI', manual: zh ? '手动录入' : 'Manual',
   })[origin] || (zh ? '家庭组同步' : 'Family sync');
   const observed = mq.windowObservedAt?.[key] || mq.observedAt;
   const stale = mq.windowStale?.[key] ?? mq.stale;

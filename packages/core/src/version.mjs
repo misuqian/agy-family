@@ -4,6 +4,12 @@
 
 export const AGY_FAMILY_VERSION = '0.7.24';
 
+// Accept full Git object IDs only. Never persist an arbitrary client label.
+export function normalizeCommitHash(value) {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value) && !/^0+$/.test(value)
+    ? value.toLowerCase() : '';
+}
+
 export const RECENT_CLIENT_VERSIONS = [
   '0.7.24',
   '0.7.23',

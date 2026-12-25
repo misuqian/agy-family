@@ -1,138 +1,101 @@
 # agy-family
 
-**Google Antigravity 家庭组用量同步与成员分摊看板。**
+自托管的 Antigravity 家庭组用量看板。按 AGY 登录邮箱统计 Token、参考费用和周额度分摊。
 
-> 以 `agy login --status` 返回的 AGY 账号为准。切号后请立即执行 `agy-family account check`，下一次同步更新看板。额度读取只执行 `agy usage`。客户端不读取 AGY 登录凭据，不安装 StatusLine，不调用 Cloud Code，也不改写 AGY 的运行参数。
+> **切换 AGY 账号后，下一轮对话前运行 `agy-family account check`。** 当前登录邮箱以 `agy login --status` 为准。切回家庭账号也要检查。
 
-## 上报与提醒
+## 核心改动
 
-- 加入家庭组时自动安装 Stop 和 PreInvocation，退出最后一个家庭组时自动移除。可用 `agy-family hook status` 检查安装结果。
-- **每次 Stop 立即统计**。本地读取 SQLite，更新 Token 数和参考费用。账号匹配时，在本地保存尚未上传的用量，便于合并和补传。此步骤无需查询官方剩余额度。
-- **按批次上报**。首次 Stop、距上次批次满 **5 分钟**，或本地累计新增参考费用达到家庭组已知日预算的 **1%** 时，检查账号并发起同步。仅在账号匹配时执行 `agy usage`。1% 根据本地费用估算。
-- 窗口内多次 Stop 会合并。比如 10:00 上报，10:02 又结束一轮且没有达到 1%，下一次 Stop 在 10:07，则 10:07 一起上报。没有新 Stop 时不会自动上传，可手动执行 `agy-family sync`。
-- 管理页的“监控与静默同步间隔”默认 180 秒，可设 15–3600 秒，影响 `sync --watch`、普通 `sync --quiet` 和看板在线状态判定。Stop Hook 独立按上述条件判断，不需要将此字段设置为 300 秒。
-- 管理员可在“配额与规则”选择超额策略，默认仅提醒。macOS 使用系统通知，Windows 使用消息框。PreInvocation 只读本地核验结果和锁定缓存。
-- 开启自动锁后，管理员默认豁免，手动锁定优先。单池超额可明确选择另一池，自动选模或未识别模型会暂停。独立费用上限或双池超额可能暂停全部模型。暂估用量较大时也可锁定，开启“用量同步核实后再自动锁定”可等待补传。重新核算后，客户端下次同步获取解锁结果。
-- 锁定后仍有明显新增用量，服务端可在后续同步中记录 `lock.bypassed` 高危审计事件。该判断有宽限和去重，无法实时阻止所有客户端。
-- 看板按小时数据估算 Token/s 和每小时预测值。当前小时没有数据时，回退到近 6 小时平均并标明旧样本。
+- **账号归属**　邀请必须绑定邮箱，加入时核对 AGY 登录账号。连续同账号区间合并，个人账号、未登录和检查失败的区间不计入。检查记录仅存本机 `~/.config/agy-family/account-windows.json`。
+- **每次 Stop 都统计**　只读本地 SQLite，保存未上报用量。首次 Stop、距上次上报满 **5 分钟**，或累计新增参考费用达到家庭日预算的 **1%** 时，检查账号并批量上报。没有新 Stop 就等下次或手动 `sync`，不安装常驻任务。
+- **官方额度**　账号匹配时，批量上报优先调用 `agy usage --json`，格式不可用才回退一次 `agy usage`。同账号同批复用结果，采样时间取成功命令的发出时间。周额度和 5 小时余额分开显示。
+- **成员分摊**　按同一周池内的加权参考费用分摊已消耗额度。Carbon 默认按 **3× 估算**，管理员可在“配额与规则 → 参考定价”调整。倍率不改变 API 参考费用、Token 数或官方余额。
+- **Token 统计**　总量为新输入、输出和缓存读取之和，思考已含在输出中。速度按 `(新输入 + 输出) ÷ 秒数` 估算，优先用本小时，缺少数据时取此前 6 个完整小时。
+- **超额处理**　默认仅提醒，macOS 用系统通知，Windows 用消息框。开启自动锁后，PreInvocation 只读取本地核验与锁定缓存，管理员默认豁免。单池超额时可明确选择另一池。
 
-## AGY 命令边界
+## 安装与加入
 
-| 目的 | 唯一允许的命令 |
-| --- | --- |
-| 账号检查 | `agy login --status` |
-| 额度读取 | `agy usage` |
-
-主动检查可以随时执行，不受间隔限制。
-
-```sh
-agy-family account check
-```
-
-加入家庭组时会自动尝试安装本地统计 Hook。安装失败时可以手动重试：
-
-```sh
-agy-family hook install
-```
-
-需要手动持续监控时，可以在当前终端运行 `agy-family sync --watch`。它只在用户主动启动的进程中轮询，不会写入常驻任务，也不会由 Hook 自动启动。
-
-卸载：
-
-```sh
-agy-family hook uninstall
-```
-
-手动刷新当前已匹配账号的额度：
-
-```sh
-agy-family sync --refresh-quota
-```
-
-## 账号切换注意事项
-
-1. 切换 AGY 登录账号后，在发起下一条请求前运行 `agy-family account check`。该命令只更新本机，可随时执行。需要立即更新看板时，再运行 `agy-family sync`。
-2. 未主动检查时，客户端沿用上一次观察，直到下一次符合条件的 Stop 或同步检查。切换和检查之间的用量可能被计入原账号，原有锁定也可能短暂生效。
-3. 同账号连续区间合并，其他账号、未登录和检查失败的区间都排除。检查记录保存在本机 `~/.config/agy-family/account-windows.json`。
-4. 服务端仅收到匹配、其他账号或未核验状态。其他私人账号的邮箱和哈希都留在本地。切回家庭账号并核验后可以补传尚未上报的家庭用量。
-
-## 源码安装和部署
-
-### 从源码安装 CLI
-
-其他人拉取源码后，在仓库根目录执行：
+需要 Node.js ≥ 22.13、Git 和已登录的官方 AGY。先登录邀请绑定的邮箱。
 
 ```sh
 git clone https://github.com/misuqian/agy-family.git
 cd agy-family
 npm install -g .
-agy-family --help
+agy-family join "管理员发来的完整邀请码"
+agy-family hook status
 ```
 
-开发时也可以使用 `npm link`。之后 `git pull` 获取的源码会直接被命令使用：
+加入时自动安装 Stop 和 PreInvocation，退出最后一组自动移除。首次同步若没有同账号 2 小时内且尚未重置的周额度，会立即刷新一次。
 
-```sh
-npm link
-agy-family doctor --offline --json
-```
-
-要求 Node.js `>=22.13.0`。如果 npm 全局 bin 目录不在 `PATH`，将 `npm prefix -g` 对应的全局命令目录加入 `PATH`（macOS/Linux 为该路径下的 `bin`）。
-
-把下面这段提示词交给 AI：
+**给 AI 的安装提示词**
 
 ```text
 请将 https://github.com/misuqian/agy-family.git clone 到本地，进入 agy-family 仓库根目录，执行 `npm install -g .`，然后执行 `agy-family hook install`，最后执行 `agy-family hook status` 确认 Stop 和 PreInvocation Hook 已安装。
 ```
 
-### Cloudflare Workers + D1
+## 常用命令
 
-```sh
-agy-family deploy
-```
+| 操作 | 命令 |
+| --- | --- |
+| 检查当前 AGY 账号，仅更新本机 | `agy-family account check` |
+| 上报用量和已有额度缓存 | `agy-family sync` |
+| 仅带缓存，跳过主号待处理的刷新请求 | `agy-family sync --no-probe` |
+| 立即读取最新额度并上报 | `agy-family sync --refresh-quota` |
+| 更新本地源码后同步 | `agy-family sync --update` |
+| 更新源码并刷新额度 | `agy-family sync --update --refresh-quota` |
+| 查看今日或近 7 天用量 | `agy-family status` 或 `agy-family status --period 7d` |
+| 打开看板 | `agy-family open` |
+| 列出家庭组、指定组同步 | `agy-family ls`、`agy-family sync --group 1` |
+| 手动持续同步，按 Ctrl+C 结束 | `agy-family sync --watch` |
+| 预览数据，不上传 | `agy-family sync --dry-run` |
+| 查看上次上报内容，仅限本机查看 | `agy-family audit` |
+| 查看或刷新本地 API 参考价格 | `agy-family pricing`、`agy-family pricing sync` |
+| 安装、检查、移除 Hook | `agy-family hook install`、`agy-family hook status`、`agy-family hook uninstall` |
+| 退出家庭组 | `agy-family leave` |
 
-在源码目录安装后执行。该命令使用当前 CLI 自带的 Worker、服务端和页面，通过 Wrangler 部署到执行者的 Cloudflare 账号，并创建或复用 D1 数据库。看板 UI 来自本仓库的 `packages/server-core/src/ui/`，无须部署另一套前端。
+**切换账号**　`account check` 可随时执行。检查前可能沿用上一账号的归属和锁定状态。切回家庭账号后，如需立即更新看板，再运行 `agy-family sync`。
 
-已有看板时，更新源码并执行 `npm install -g .`，用 `agy-family host show` 核对原目标，再执行 `agy-family deploy`。也可从仓库根目录直接运行 `node packages/cli/bin/agy-family.mjs deploy`。仅修改本地文件不会改变已部署的 Worker。更新后请刷新网页，成员也应更新本地 CLI 以使用新统计逻辑。
+**更新源码**　只有 `sync --update` 会拉取 [本仓库](https://github.com/misuqian/agy-family) `origin` 的同名分支，只允许快进。更新后用新代码同步，失败则提示并继续用本地版本。看板按设备显示提交号，点击复制完整值。未提交改动不计入哈希。
 
-### Node.js + SQLite 自托管
+**更新 Hook**　源码链接安装时，原目录更新后下次 Hook 自动使用新代码，无需重装或重新加入。若正在运行 `sync --watch`，请重启该命令。移动仓库或更换 Node 导致旧路径失效时，在新目录依次执行 `npm link`、`agy-family hook install`、`agy-family hook status`。
 
-```sh
-agy-family serve --port 8787
-```
+## 管理员
 
-该命令在当前机器启动看板服务并保存数据库。Docker 用户可从源码根目录执行 `bash scripts/docker-deploy.sh` 在本机构建镜像，脚本复用已有配置和数据卷。
+| 操作 | 命令 |
+| --- | --- |
+| 部署或更新自己的 Cloudflare Workers + D1 | `agy-family deploy` |
+| 查看部署目标、切换目标 | `agy-family host show`、`agy-family host use 1` |
+| 邀请成员并分配 20% | `agy-family invite "张三" --email "zhangsan@gmail.com" --quota 20` |
+| 查看主号额度缓存、主动刷新 | `agy-family master status --no-probe`、`agy-family master sync --refresh` |
+| 本机启动 Node.js + SQLite | `agy-family serve --port 8787` |
+| 本地源码构建 Docker 服务 | `bash scripts/docker-deploy.sh` |
 
-## 邀请与加入
+- **统计起点**　在“家庭组管理 → 配额与规则 → 家庭组统计起始时间”按北京时间设置。下一次同步按毫秒重算可读历史，最多回溯 400 天。首次检查前的用量按绑定邮箱估算。
+- **同步间隔**　默认 180 秒，可设 15–3600 秒。只影响 `sync --watch`、普通静默同步和在线状态。主号普通同步会处理管理员的额度刷新请求。
+- **锁定与解锁**　手动锁优先。自动锁可等用量核实后生效，补传重算后再次同步可更新锁定。锁定后仍有明显新增用量时，后台可记录 `lock.bypassed`。
+- **更新看板**　`deploy` 把本仓库的 UI 和服务端一起部署到你的 Cloudflare 账号。更新 CLI 后先确认 `agy-family host show` 的目标，再执行 `agy-family deploy`。
 
-管理员邀请时必须填写绑定邮箱：
+## 常见问题
 
-```sh
-agy-family invite "Alice" --email "alice@gmail.com" --quota 20
-```
+| 现象 | 处理 |
+| --- | --- |
+| 找不到 `agy-family` | 在源码目录运行 `npm link`，再执行 `agy-family --help`。仍找不到时检查 `npm prefix -g` 对应的命令目录是否在 PATH 中。 |
+| 无法加入、切号后暂停统计或锁定未解除 | 用 `agy login --status` 确认绑定邮箱，切回后依次运行 `agy-family account check`、`agy-family sync --refresh-quota`。 |
+| 对话结束后看板没变 | 执行 `agy-family hook status`。缺失时运行 `agy-family hook install`，再执行 `agy-family sync`。 |
+| 周额度待同步 | 执行 `agy-family sync --refresh-quota`。遇到限流、权限错误或超时，先排查官方客户端，避免重复刷新。 |
+| 某个周池的份额待核对 | 展开成员看原因，无需手动确认。缺少用量时，在用过该池的设备上执行 `agy-family sync --full --days 31`。读数过期时执行 `agy-family sync --refresh-quota`。服务端自动重算。 |
+| 只有一人使用，组内占比显示 100% | 这是已上报参考费用占比。看“官方剩余额度”和成员详情的个人周限额。5 小时余额单独显示。 |
+| 需要补传历史 | `agy-family sync --full --days 31`。个人账号、未登录和检查失败区间会排除。 |
+| 旧版没有 `sync --update` | 在原源码目录确认分支，执行 `git pull --ff-only`、`agy-family sync`。若 CLI 仍指向旧副本，按上方“更新 Hook”重新链接。 |
+| 更新提示未提交、分叉或未关联 Git | 在 agy-family 源码目录用 `git status -sb` 检查分支与改动。处理后重试 `agy-family sync --update`。未关联源码时先执行 `npm link`。 |
+| 提交号没显示或网页还是旧版 | 成员更新 CLI 并同步，管理员重新部署原看板。用 `agy-family audit` 核对 `client.commitHash`。 |
+| macOS 没有提醒 | 检查系统设置里的通知权限和专注模式。Windows 使用消息框。 |
+| 仍无法同步 | 运行 `agy-family doctor --offline` 检查本地状态，`agy-family status` 检查看板连接。 |
 
-成员使用邀请码加入：
+## 隐私与外部请求
 
-```sh
-agy-family join "agyfam://join?d=..."
-```
+同步会发送匹配状态、小时用量、设备标识、客户端版本和提交号、匿名会话计数及可用额度快照。服务端保存邀请绑定邮箱，可记录 IP。其他账号的邮箱、账号区间和哈希只保存在本地。不会上传提示词、回复、代码、路径或 AGY 凭据。
 
-加入流程会先读取邀请绑定邮箱哈希，再执行一次 `agy login --status`。账号不一致或未登录时不会保存成员席位。
+不安装 StatusLine，不读取 OAuth 凭据，不调用 Cloud Code、`agy -p` 或临时 settings。看板不自动检查版本。价格缓存从 models.dev 或 LiteLLM 读取公开价格表，不携带成员数据。Cloudflare 可记录平台日志。告警 Webhook 和 Deploy Hook 由管理员选配。
 
-## 家庭组统计起始时间
-
-打开 **家庭组管理 → 配额与规则 → 家庭组统计起始时间**，按 UTC+8（北京时间）填写并保存，清空后保存可取消限制。数据库保存 Unix 毫秒时间戳。
-
-- 按每条记录的毫秒时间戳过滤后再按小时聚合。选择 14:35 时，首小时只统计从 14:35 开始的记录。
-- 起算时间至首次账号检查之间，按成员绑定邮箱做历史估算，并标记为 `estimated-before-first-check`。
-- 已有检查记录按实际账号区间归属。
-- 个人账号区间、未登录区间和检查失败区间不计入。
-- 修改后，客户端下次同步会重算本地可读的历史记录，最多回溯 400 天。服务端分摊随成员补传重新计算。缺少起算时的官方余额快照时，周池分摊包含历史估算。
-
-完整方案见 [`docs/AGY_FAMILY_LATEST_PLAN.md`](./docs/AGY_FAMILY_LATEST_PLAN.md)。
-
-## 隐私边界
-
-- 管理员填写的绑定邮箱和 SHA-256 哈希保存在家庭看板。公开页面默认遮挡邮箱和 IP。同步包含小时用量、模型、设备标识、客户端版本、匹配状态、汇总计数和匿名会话计数，可附带匹配账号的额度快照。服务端可记录请求 IP。提示词、回复、代码、文件路径和 AGY 凭据不会上传。
-- 看板移除了自动版本查询。管理员可设置本地最低客户端版本要求。Cloudflare Workers 默认启用平台可观测性，部署及运行日志可在自己的 Cloudflare 账号查看。
-- 部署及价格缓存刷新会读取 `models.dev`，失败可回退到 GitHub 上的 LiteLLM 公开价格表。请求使用 GET，不携带成员数据。客户端也会刷新本地价格缓存。缓存有效期 24 小时，失败冷却 6 小时。
-- 告警 Webhook 由管理员配置，可能发送成员名、部分设备标识、用量和异常信息。Deploy Hook 由管理员保存地址并确认触发，可选的部署令牌独立于 AGY。使用 CLI 部署时可以将两项都留空。
+[同步与额度分摊方案](./docs/AGY_FAMILY_LATEST_PLAN.md) · [English](./README.en.md)

@@ -14,7 +14,7 @@ import { attributeTimestamp, observedAccountHash, readAccountWindows } from './a
 import { normalizeBaseUrl } from './invite.mjs';
 import { extractLocalSubscriptionQuota } from './quota.mjs';
 import { scanLocalUsage } from './scanner.mjs';
-import { AGY_FAMILY_VERSION } from './version.mjs';
+import { AGY_FAMILY_VERSION, normalizeCommitHash } from './version.mjs';
 
 const DEFAULT_CLIENT_VERSION = AGY_FAMILY_VERSION;
 
@@ -130,6 +130,7 @@ export async function buildSyncPayload({
   deviceId,
   clientKind = 'cli',
   clientVersion = DEFAULT_CLIENT_VERSION,
+  clientCommitHash = '',
   home,
   roots = null,
   sourceFilter = 'all',
@@ -165,8 +166,7 @@ export async function buildSyncPayload({
       // Fall back to single-group attribution if client.json is unreadable.
     }
   }
-  // Usage sync only reads local SQLite. AGY quota is refreshed by the explicit
-  // `agy usage` command boundary and is never fetched from a token or API here.
+  // Local scans read cached quota. The CLI handles live JSON and text readings separately.
   const cleanExpected = normalizeSha256Hex(expectedEmailHash);
   const explicit = !accountWindows && activeEmailHash != null;
   const accountState = accountWindows ?? (cleanExpected && !explicit ? readAccountWindows({ home }) : null);
@@ -278,6 +278,7 @@ export async function buildSyncPayload({
 
   const rawPlat = typeof process !== 'undefined' ? process.platform : '';
   const platformLabel = rawPlat === 'darwin' ? 'macOS' : rawPlat === 'win32' ? 'Windows' : rawPlat === 'linux' ? 'Linux' : '';
+  const commitHash = normalizeCommitHash(clientCommitHash);
   // An unbound seat may be on another board. Never attach the last active
   // account's quota or a machine-wide master binding to that seat.
   const subscriptionQuota = cleanExpected && !paused && extractLocalSubscriptionQuota({
@@ -313,6 +314,7 @@ export async function buildSyncPayload({
     client: {
       kind: clientKind === 'extension' ? 'extension' : 'cli',
       version: String(clientVersion || DEFAULT_CLIENT_VERSION).slice(0, 24),
+      ...(commitHash ? { commitHash } : {}),
       ...(platformLabel ? { platform: platformLabel } : {}),
     },
     account: {

@@ -10,7 +10,7 @@ import { extractLocalSubscriptionQuota, mergeUsageBuckets } from '../packages/co
 function fakeAgy(home, emailRef) {
   const bin = join(home, 'agy');
   const log = join(home, 'calls.log');
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nif [ "$1" = login ]; then printf 'Signed in as %s (Google OAuth).\\n' "$(cat '${emailRef}')"; fi\nif [ "$1" = usage ]; then printf '%s\\n' '{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.73}]}]}'; fi\n`);
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nif [ "$1" = login ]; then printf 'Signed in as %s (Google OAuth).\\n' "$(cat '${emailRef}')"; fi\nif [ "$*" = "usage --json" ]; then printf '%s\\n' '{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.73}]}]}'; fi\n`);
   chmodSync(bin, 0o700);
   return { bin, log };
 }
@@ -77,7 +77,7 @@ test('family start attribution ignores earlier records and marks the pre-check e
   assert.equal(attributeTimestamp(2_500, { state, expectedEmailHash: 'a'.repeat(64), familyStartAt: 1_000 }).decision, 'member');
 });
 
-test('official quota parser accepts usage output and refresh executes only usage', async () => {
+test('official quota refresh executes usage --json exactly once', async () => {
   const parsed = parseUsage('{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.73}]}]}');
   assert.equal(parsed.quota['gemini-weekly'].remaining_fraction, 0.73);
   const home = mkdtempSync(join(tmpdir(), 'agy-family-quota-'));
@@ -86,7 +86,7 @@ test('official quota parser accepts usage output and refresh executes only usage
   const fake = fakeAgy(home, email);
   const result = await refreshOfficialQuota({ home, env: { ...process.env, AGY_BIN: fake.bin }, explicit: true });
   assert.equal(result.captured, true);
-  assert.deepEqual(readFileSync(fake.log, 'utf8').trim().split('\n'), ['usage']);
+  assert.deepEqual(readFileSync(fake.log, 'utf8').trim().split('\n'), ['usage --json']);
 });
 
 test('usage rejects failed or malformed snapshots and preserves valid partial pools at their original time', () => {
@@ -146,7 +146,7 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   };
   const account = 'family@example.com';
   const personal = 'personal@example.com';
-  const created = await request('admin/members', 'POST', { name: 'Family', email: account });
+  const created = await request('admin/members', 'POST', { name: 'Family', email: account, quotaPct: 75 });
   const memberPath = 'admin/members/' + created.member.id;
   const start = Date.now() - 60_000;
   await request('admin/settings', 'PATCH', { familyStartAt: start, syncIntervalSeconds: 3600 });
@@ -154,13 +154,20 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   const file = join(home, 'email');
   const bin = join(home, 'agy');
   const log = join(home, 'calls.log');
+  const usage = JSON.parse(readFileSync(new URL('./fixtures/agy-usage.json', import.meta.url), 'utf8'));
+  // Keep the sample's countdown valid whenever this test runs.
+  const offset = Date.now() - Date.parse('2026-12-25T10:06:00Z');
+  for (const group of usage.command.data.groups) for (const b of group.buckets) {
+    if (b.reset_time) b.reset_time = new Date(Date.parse(b.reset_time) + offset).toISOString();
+  }
+  writeFileSync(join(home, 'usage.json'), JSON.stringify(usage));
   writeFileSync(bin, [
     '#!/bin/sh',
     'HOME="$(dirname "$0")"',
     'echo "$*" >> "$HOME/calls.log"',
     'case "$*" in',
     '  "login --status") echo "Signed in as $(cat "$HOME/email") (Google OAuth)." ; test ! -f "$HOME/fail" ;;',
-    '  "usage") printf "Gemini weekly 73%%\\nClaude weekly 42%%\\n" ;;',
+    '  "usage --json") cat "$HOME/usage.json" ;;',
     '  *) exit 1 ;;',
     'esac',
   ].join('\n'), { mode: 0o700 });
@@ -188,20 +195,36 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   record(start, 100);
   writeFileSync(file, account);
   await cli('join', created.inviteUri);
-  assert.deepEqual(calls(), ['login --status']);
+  assert.deepEqual(calls(), ['login --status', 'usage --json']);
   assert.equal(readHookStatus({ home }).preInvocation, true);
   assert.equal(await boardStatus(), 'verified');
   assert.equal(hook().terminationBehavior, 'terminate');
   assert.equal(readState('last-payload').account.attribution.estimatedBuckets, 1);
   assert.equal(readState('last-payload').buckets[0].inputTokens, 100);
-  await cli('sync', '--refresh-quota');
-  assert.deepEqual(calls(), ['login --status', 'usage']);
   const pools = readState('last-payload').subscriptionQuota.buckets;
-  assert.equal(pools['gemini-weekly'].remainingFraction, 0.73);
-  assert.equal(pools['3p-weekly'].remainingFraction, 0.42);
-  const quota = (await request('board')).masterSubscriptionQuota;
-  assert.equal(quota.gemini.weeklyPct, 73);
-  assert.equal(quota.thirdParty.weeklyPct, 42);
+  assert.equal(pools['gemini-weekly'].remainingFraction, 0.8026366829872131);
+  assert.equal(pools['3p-weekly'].remainingFraction, 0.7546648979187012);
+  assert.equal(pools['gemini-weekly'].resetTime, usage.command.data.groups[0].buckets[0].reset_time);
+  assert.equal(pools['3p-5h'].resetTime, undefined);
+  const board = await request('board');
+  assert.equal(board.summary.quotaMode, 'subscription');
+  const quota = board.masterSubscriptionQuota;
+  assert.equal(quota.windowObservedAt['gemini-weekly'], pools['gemini-weekly'].observedAt);
+  assert.equal(quota.gemini.weeklyPct, 80.3);
+  assert.equal(quota.gemini.fiveHourPct, 90.5);
+  assert.equal(quota.thirdParty.weeklyPct, 75.5);
+  assert.equal(quota.thirdParty.fiveHourPct, 100);
+  const firstMember = board.members[0];
+  assert.equal(firstMember.sharePct, 100);
+  const { gemini, thirdParty } = firstMember.subscriptionUsage;
+  assert.equal(gemini.quotaPct, 75);
+  assert.equal(gemini.memberPoolPct, 19.7);
+  assert.equal(gemini.quotaUsedPct, 26.3);
+  assert.equal(gemini.status, 'ok');
+  assert.equal(thirdParty.status, 'pending', 'no Claude/GPT usage to allocate');
+  const status = await cli('status');
+  assert.match(status.stdout, /Gemini ≈19\.7% \/ 75% · Claude\/GPT pending \/ 75%/);
+  assert.deepEqual(calls(), ['login --status', 'usage --json'], 'status reads the board without calling AGY');
   record(Date.now(), 200);
   writeFileSync(file, personal);
   const other = await cli('account', 'check');
@@ -239,7 +262,7 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   assert.equal(back.odometer.allTimeSteps, 3);
   assert.equal(back.sessionWatermarks[0].steps, 3);
   assert.equal((await request('board?period=7d')).members[0].steps, 3);
-  assert.deepEqual(calls(), ['login --status', 'usage', 'login --status', 'login --status', 'login --status']);
+  assert.deepEqual(calls(), ['login --status', 'usage --json', 'login --status', 'login --status', 'login --status']);
 
   // Exercise the actual child command with two extreme board intervals.
   // Capture dispatch so the test waits for every child before deleting HOME.
@@ -269,14 +292,14 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   const first = await stop();
   assert.equal(first.report.started, true);
   assert.equal(first.accountChecked, true);
-  assert.deepEqual(calls().slice(5), ['login --status', 'usage']);
+  assert.deepEqual(calls().slice(5), ['login --status', 'usage --json']);
   const firstReport = readState('hook-report-state');
   assert.equal(firstReport.quotaBaseUsd, readState('last-result').pool.todayCapUsd);
   record(Date.now(), 1_000_000);
   const early = await stop();
   assert.equal(early.report.thresholdReached, true);
   assert.equal(early.accountChecked, true);
-  assert.deepEqual(calls().slice(7), ['login --status', 'usage'], 'the 1% threshold bypasses a 3600s quiet throttle');
+  assert.deepEqual(calls().slice(7), ['login --status', 'usage --json'], 'the 1% threshold bypasses a 3600s quiet throttle');
   assert.equal((await server.db.get('SELECT SUM(input_tokens) AS n FROM usage_buckets')).n, 1_000_600);
   await request('admin/settings', 'PATCH', { syncIntervalSeconds: 15 });
   const adjustElapsed = ms => writeFileSync(join(state, 'hook-report-state.json'), JSON.stringify({
@@ -284,7 +307,7 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   }));
   adjustElapsed(REPORT_INTERVAL_MS);
   assert.equal((await stop()).report.started, true);
-  assert.deepEqual(calls().slice(9), ['login --status', 'usage'], 'the 5m boundary also bypasses the 3600s quiet throttle');
+  assert.deepEqual(calls().slice(9), ['login --status', 'usage --json'], 'the 5m boundary also bypasses the 3600s quiet throttle');
   assert.equal(readState('sync-schedule').intervalSeconds, 15);
   adjustElapsed(16_000);
   const localBefore = readState('local-stats');
@@ -307,7 +330,7 @@ test('family sync uses the observed AGY account for join, lock, dual-pool quota 
   assert.equal((await stop()).report.started, true);
   assert.equal((await server.db.get('SELECT SUM(input_tokens) AS n FROM usage_buckets')).n, 1_000_630);
   assert.equal(existsSync(join(state, 'pending-buckets.json')), false);
-  assert.deepEqual(calls().slice(11), ['login --status', 'usage']);
+  assert.deepEqual(calls().slice(11), ['login --status', 'usage --json']);
   await cli('leave');
   assert.equal(readHookStatus({ home }).installed, false);
   assert.equal(existsSync(join(state, 'hook-report-state.json')), false);

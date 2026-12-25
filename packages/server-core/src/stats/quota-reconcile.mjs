@@ -1442,7 +1442,7 @@ export function computeSubscriptionQuotaAllocation({
  *   `quotaUsedPct` measures how much of their personal slice is consumed (`warn` >= warnPct, `over` >= 100%).
  * - `'relative'` mode (`poolTotalCredits === 0`): compares actual group usage share `sharePct` against
  *   allocated `quotaPct` (`quotaUsedPct = sharePct / quotaPct * 100`).
- *   Avoids false alarms for 1-member groups or negligible group spend (`< $1.00`), and treats `<= 105%` of
+ *   Avoids false alarms for a single contributor or negligible group spend (`< $1.00`), and treats `<= 105%` of
  *   allocated share as balanced (`ok`), `105%–125%` as `warn`, and `> 125%` as `over`.
  */
 export function evaluateQuotaProgress({
@@ -1499,17 +1499,20 @@ export function evaluateQuotaProgress({
     };
   }
 
+  // With one contributor the cost share is always 100%, even if the other
+  // seats are already registered. It cannot establish a weekly quota overage.
+  const onlyContributor = usedUsd > 0 && (memberCount <= 1 || usedUsd >= totalUsd);
   const rawQuotaUsedPct = totalUsd > 0 ? (rawSharePct / safeQuota) * 100 : 0;
-  const quotaUsedPct = roundPct(rawQuotaUsedPct);
+  const quotaUsedPct = onlyContributor ? null : roundPct(rawQuotaUsedPct);
   let status = 'ok';
-  if (memberCount > 1 && totalUsd >= 1.0) {
+  if (!onlyContributor && memberCount > 1 && totalUsd >= 1.0) {
     if (rawQuotaUsedPct > 125 + 1e-9) status = 'over';
     else if (rawQuotaUsedPct > 105 + 1e-9) status = 'warn';
   }
   return {
     quotaMode: 'relative',
     sharePct,
-    poolUsedPct: sharePct,
+    poolUsedPct: onlyContributor ? null : sharePct,
     quotaUsedPct,
     quotaStatus: status,
     usedCreditsEst: Math.round(Math.max(0, usedUsd * rate)),
