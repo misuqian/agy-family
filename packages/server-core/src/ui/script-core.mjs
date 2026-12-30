@@ -30,7 +30,10 @@ const I18N = {
     today: '今日', week: '近 7 天', cycle: '本周期', days30: '30 天',
     srcAll: '全部', srcIde: '桌面 IDE', chart24h: '24 小时', chartDaily: '按日走势',
     guideBtn: '加入指南', admin: '家庭组管理', exportCsv: '导出 CSV', lock: '锁定退出',
-    heroSpend: '家庭组总用量', kpiQuota: '配额状态', kpiCache: '缓存命中与端侧', kpiMaster: '官方剩余额度', bindMasterLink: '立即同步',
+    heroSpend: '家庭组总用量', kpiQuota: '配额状态', kpiCache: 'API 估算价格', kpiMaster: '官方剩余额度', bindMasterLink: '立即同步',
+    tokenInput: '未缓存输入', tokenOutput: '输出', tokenCached: '缓存命中输入',
+    tokenSum: '总量 = 未缓存输入 + 输出 + 缓存命中输入。输出包含思考 Token。',
+    tokenHitRate: '缓存命中率 = 缓存命中输入 ÷ 全部输入',
     membersPanelTitle: '成员配额与已上报用量',
     colMember: '家庭成员', colCap: '分配份额与进度', colUsd: '已上报费用占比', colTokens: 'Tokens / 轮次', colMix: '主要模型与端',
     reportedShareHelp: '按当前筛选范围内已上报的 API 参考费用计算占比，不含周池分摊倍率。',
@@ -106,7 +109,10 @@ const I18N = {
     today: 'Today', week: '7 days', cycle: 'Cycle', days30: '30 days',
     srcAll: 'All', srcIde: 'IDE', chart24h: '24h', chartDaily: 'Daily',
     guideBtn: 'How to join', admin: 'Manage family', exportCsv: 'Export CSV', lock: 'Lock',
-    heroSpend: 'Family group usage', kpiQuota: 'Quota status', kpiCache: 'Cache & clients', kpiMaster: 'Remaining quota', bindMasterLink: 'Sync now',
+    heroSpend: 'Family group usage', kpiQuota: 'Quota status', kpiCache: 'Estimated API cost', kpiMaster: 'Remaining quota', bindMasterLink: 'Sync now',
+    tokenInput: 'New input', tokenOutput: 'Output', tokenCached: 'Cached input',
+    tokenSum: 'Total = new input + output + cached input. Output includes thinking tokens.',
+    tokenHitRate: 'Cache hit rate = cached input ÷ all input',
     membersPanelTitle: 'Member quotas & reported usage',
     colMember: 'Family member', colCap: 'Quota & progress', colUsd: 'Reported cost share', colTokens: 'Tokens / steps', colMix: 'Primary model & client',
     reportedShareHelp: 'Share of reported API reference costs in this view, excluding weekly pool weights.',
@@ -359,7 +365,8 @@ applyTheme();
 
 const t = (k) => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
 const esc = (s) => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const fmtUsd = (n) => '$' + (Number(n) || 0).toFixed(2);
+const usdFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', useGrouping: false });
+const fmtUsd = (n) => usdFormat.format(Number(n) || 0);
 const fmtPct = (pct, val) => (Number(val) > 0 && Number(pct) < 0.1 ? '<0.1%' : (Number(pct) || 0) + '%');
 const fmtMoney = (n, cur) => {
   const sym = { USD: '$', CNY: '¥', EUR: '€', JPY: '¥' }[cur || 'USD'] || '$';
@@ -632,13 +639,13 @@ function setTopProgress(loading) {
   }
 }
 
-function buildBoardQueryParams(includeSource) {
+function buildBoardQueryParams() {
   const qs = new URLSearchParams({ period });
   if (period === 'custom' && customFrom) {
     qs.set('from', customFrom);
     qs.set('to', customTo || customFrom);
   }
-  if (includeSource && sourceFilter !== 'all') qs.set('source', sourceFilter);
+  if (sourceFilter !== 'all') qs.set('source', sourceFilter);
   return qs;
 }
 
@@ -726,10 +733,15 @@ function computeMemberDetailFp(d, memberId) {
   if (!m) return '';
   return [
     d.period || '',
+    d.source || 'all',
     d.window?.fromDate || '',
     d.window?.toDate || '',
     m.lastSeenAt || 0,
     m.usedTokens || 0,
+    m.inputTokens || 0,
+    m.outputTokens || 0,
+    m.cacheReadTokens || 0,
+    m.thinkingTokens || 0,
     m.steps || 0,
     m.usedUsd || 0,
     m.integrityFlags7d || 0,
@@ -777,7 +789,7 @@ async function fetchBoard(opts) {
     }
   }
 
-  const qs = buildBoardQueryParams(true);
+  const qs = buildBoardQueryParams();
   const qsStr = qs.toString();
   const reqHeaders = viewHeaders();
   if (silent && hasLoadedBoard && lastBoardEtag && lastBoardQueryKey === qsStr) {

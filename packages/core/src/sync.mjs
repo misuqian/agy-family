@@ -63,7 +63,14 @@ export function bucketKey(bucket) {
 }
 
 export function bucketFingerprint(bucket) {
-  return `${bucket.inputTokens}:${bucket.outputTokens}:${bucket.cacheReadTokens}:${bucket.thinkingTokens || 0}:${bucket.steps}:${bucket.estUsd}`;
+  // The server prices these counters itself. A change of price or precision
+  // alone should never queue previously acknowledged hours for another upload.
+  return `${bucket.inputTokens}:${bucket.outputTokens}:${bucket.cacheReadTokens}:${bucket.thinkingTokens || 0}:${bucket.steps}`;
+}
+
+export function matchesBucketFingerprint(previous, current) {
+  // Older synced-hashes.json entries appended the local USD estimate.
+  return previous === current || (typeof previous === 'string' && previous.startsWith(current + ':'));
 }
 
 export function diffSyncBuckets(buckets, syncedHashes = null, { fullSync = false } = {}) {
@@ -75,7 +82,7 @@ export function diffSyncBuckets(buckets, syncedHashes = null, { fullSync = false
     const key = bucketKey(b);
     const fp = bucketFingerprint(b);
     nextSyncedHashes[key] = fp;
-    if (fullSync || prev[key] !== fp) {
+    if (fullSync || !matchesBucketFingerprint(prev[key], fp)) {
       changed.push(b);
     }
   }

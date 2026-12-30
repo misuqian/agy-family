@@ -3,6 +3,7 @@
 // IMPORTANT: Keep free of `node:*` imports so Cloudflare Workers bundles cleanly.
 
 import { normalizeModelName } from '../../core/src/protobuf.mjs';
+import { UsdSum } from '../../core/src/pricing.mjs';
 import { ARCHIVED_DEVICE_ID, runBatchedWrites } from './http-utils.mjs';
 import {
   computeBucketCostParts,
@@ -511,10 +512,10 @@ function aggregatePoolBucketsInWindow({
   strictResetCapMs = null,
   settings = {},
 }) {
-  const byMember = new Map();
+  const sums = new Map();
   const cycleDevicesByMember = new Map();
-  let totalDisplayUsd = 0;
-  let totalWeightUsd = 0;
+  const display = new UsdSum();
+  const weight = new UsdSum();
   let totalTokens = 0;
   let totalRawTokens = 0;
   let totalSteps = 0;
@@ -565,25 +566,30 @@ function aggregatePoolBucketsInWindow({
         ? Number(costParts.rawQuotaWeightUsd)
         : 0;
     if (!wUsd && !dispUsd && !rawTokens && !steps) continue;
-    const cur = byMember.get(b.member_id) || { displayUsd: 0, weightUsd: 0, tokens: 0, rawTokens: 0, steps: 0 };
-    cur.displayUsd += dispUsd;
-    cur.weightUsd += wUsd;
+    const cur = sums.get(b.member_id) || { display: new UsdSum(), weight: new UsdSum(), tokens: 0, rawTokens: 0, steps: 0 };
+    cur.display.add(dispUsd);
+    cur.weight.add(wUsd);
     cur.tokens += tokens;
     cur.rawTokens += rawTokens;
     cur.steps += steps;
-    byMember.set(b.member_id, cur);
-    totalDisplayUsd += dispUsd;
-    totalWeightUsd += wUsd;
+    sums.set(b.member_id, cur);
     totalTokens += tokens;
     totalRawTokens += rawTokens;
     totalSteps += steps;
   }
 
+  const byMember = new Map();
+  for (const [id, member] of sums) {
+    display.add(member.display.raw);
+    weight.add(member.weight.raw);
+    byMember.set(id, { displayUsd: member.display.raw, weightUsd: member.weight.raw,
+      tokens: member.tokens, rawTokens: member.rawTokens, steps: member.steps });
+  }
   return {
     byMember,
     cycleDevicesByMember,
-    totalDisplayUsd: roundUsd(totalDisplayUsd),
-    totalWeightUsd: roundUsd(totalWeightUsd),
+    totalDisplayUsd: display.total,
+    totalWeightUsd: weight.total,
     totalTokens,
     totalRawTokens,
     totalSteps,

@@ -687,6 +687,142 @@ test('Enhanced board insights: dailyTrend, cache efficiency, cycle pacing, credi
   db.close();
 });
 
+test('web token counts agree across filters, charts, member detail and CSV without double counting thinking', async t => {
+  const db = createSqliteAdapter(':memory:');
+  t.after(() => db.close());
+  const hourMs = Date.UTC(2026, 11, 29, 3);
+  const app = createApp({ db, adminKey: 'test-admin', nowFn: () => hourMs + 60_000 });
+  const request = async (path, body, headers = {}) => {
+    const res = await app(new Request('https://board.test/api/' + path, {
+      method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+    }));
+    assert.ok(res.ok, path + ' returned ' + res.status);
+    return path.includes('.csv') ? res.text() : res.json();
+  };
+  const created = await request('admin/members', { name: 'Demo', email: 'demo@example.com', usageSince: null }, { 'X-Admin-Key': 'test-admin' });
+  const memberPath = 'board/member/' + created.member.id;
+  await request('sync', {
+    account: fixtureAccount(created), deviceId: 'fixture_device',
+    buckets: [
+      { hourMs, source: 'cli', model: 'Gemini 4 Carbon', inputTokens: 100_000, outputTokens: 12_345, thinkingTokens: 6_000, cacheReadTokens: 900_000, steps: 5 },
+      { hourMs, source: 'desktop', model: 'Gemini 4 Neon', inputTokens: 800_000, outputTokens: 50_000, cacheReadTokens: 0, steps: 4 },
+    ],
+  }, { Authorization: 'Bearer ' + created.token });
+  const overall = await request(memberPath + '?period=today');
+  // Carbon is $0.40 input + $0.2469 output + $0.18 cached. The 3× weight applies only to quota.
+  for (const [source, expected, usd] of [
+    ['all', [900_000, 62_345, 900_000], 3.9769],
+    ['cli', [100_000, 12_345, 900_000], 0.8269],
+    ['desktop', [800_000, 50_000, 0], 3.15],
+    ['acp', [0, 0, 0], 0],
+  ]) {
+    const query = '?period=today&source=' + source;
+    const board = await request('board' + query);
+    const detail = await request(memberPath + query);
+    const total = expected.reduce((a, b) => a + b, 0);
+    assert.equal(detail.source, source);
+    assert.equal(board.summary.totalTokens, total);
+    assert.equal(detail.periodTokens, total);
+    assert.equal(board.summary.totalUsd, usd);
+    assert.equal(detail.periodUsd, usd);
+    assert.ok(Math.abs(board.modelBreakdown.reduce((sum, row) => sum + row.usd, 0) - usd) < 1e-9);
+    assert.deepEqual(detail.caps, overall.caps);
+    assert.deepEqual(detail.lock, overall.lock);
+    assert.deepEqual(detail.quota.weekly, overall.quota.weekly);
+    for (const rows of [
+      [board.tokensBreakdown], board.members, board.hourly, board.dailyTrend, board.modelBreakdown,
+      [detail.tokensBreakdown], detail.devices, detail.hourly, detail.daily7d, detail.modelBreakdown,
+    ]) {
+      const counts = ['inputTokens', 'outputTokens', 'cacheReadTokens'].map(key => rows.reduce((n, row) => n + row[key], 0));
+      assert.deepEqual(counts, expected, source);
+    }
+    const csv = await request('board/export.csv' + query);
+    const [header, row] = csv.trim().split(/\r?\n/).map(line => line.split(','));
+    assert.equal(row.length, header.length);
+    assert.equal(row[header.indexOf('Tokens')], String(total));
+    assert.deepEqual(['Uncached Input Tokens', 'Output Tokens', 'Cached Input Tokens'].map(key => Number(row[header.indexOf(key)])), expected);
+  }
+});
+
+test('only the API card shows the reference total, with the two most expensive models and all others combined', async () => {
+  const { renderScriptCore } = await import('../packages/server-core/src/ui/script-core.mjs');
+  const { SCRIPT_BOARD } = await import('../packages/server-core/src/ui/script-board.mjs');
+  const nodes = {};
+  const board = {
+    rules: {}, members: [], summary: { totalTokens: 492_170_000, totalSteps: 2817, totalUsd: 139.4382525 },
+    comparison: { labelKey: 'yesterday', prevTotalTokens: 246_085_000, deltaTokensPct: 100, prevTotalUsd: 278.876505, deltaUsdPct: -50 },
+    tokensBreakdown: { desktopUsd: 101.3848125, desktopSharePct: 72.7, cliUsd: 38.05344, cliSharePct: 27.3 },
+    modelBreakdown: [
+      { model: 'Gemini 4 Carbon', usd: 38.05344 }, { model: 'Example A', usd: 6.052 },
+      { model: 'Gemini Helium', usd: 85.2808125 }, { model: 'Example B', usd: 10.052 },
+    ],
+  };
+  const ui = vm.createContext({
+    board, URLSearchParams, location: {}, navigator: { language: 'zh' }, localStorage: { getItem: () => '' },
+    document: { documentElement: { dataset: {} }, querySelectorAll: () => [], addEventListener() {},
+      getElementById: id => id === 'sourceFilter' ? null : (nodes[id] ??= { style: {}, addEventListener() {} }) },
+    updateRangeTriggerLabel() {},
+  });
+  vm.runInContext(renderScriptCore() + '\n' + SCRIPT_BOARD, ui);
+  vm.runInContext('renderMemberRows = renderModelBreakdown = renderActivityChart = () => {}; renderBoard(board);', ui);
+  assert.equal(nodes.heroCapContext.textContent, '2817 轮');
+  assert.equal(nodes.heroDeltaBadge.textContent, '↑ +100% 较昨日');
+  assert.equal(nodes.kpiCacheVal.textContent, '$139.44');
+  assert.equal(nodes.kpiClientSplit.textContent, 'IDE 72.7% · CLI 27.3%');
+  const rows = [...nodes.kpiCacheSub.innerHTML.matchAll(/<span>([^<]+)<\/span><strong class="mono">([^<]+)<\/strong>/g)];
+  assert.deepEqual(rows.map(m => [m[1], m[2]]), [
+    ['Gemini Helium', '$85.28'], ['Gemini 4 Carbon', '$38.05'], ['其他模型', '$16.10'],
+  ]);
+  board.rules = { monthlyPlanCost: 20, monthlyPlanCurrency: 'USD' };
+  vm.runInContext("lang = 'en'; renderBoard(board)", ui);
+  assert.equal(nodes.heroCapContext.textContent, '2817 steps · plan $20.00');
+  assert.match(nodes.kpiCacheSub.innerHTML, /Other models/);
+  board.summary.quotaMode = 'pool';
+  board.summary.poolTotalCredits = 500;
+  vm.runInContext('renderBoard(board)', ui);
+  assert.equal(nodes.heroCapContext.textContent, '492.17M Tokens · 500 Credits');
+  assert.equal(nodes.heroDeltaBadge.textContent, '↓ -50% vs yest');
+  assert.equal(nodes.kpiCacheVal.textContent, '$139.44');
+  assert.equal(vm.runInContext('fmtUsd(1.005)', ui), '$1.01');
+  assert.equal(vm.runInContext('fmtUsd(0.00496)', ui), '$0.00');
+  board.summary = { totalTokens: 10, totalUsd: 0 };
+  board.modelBreakdown = [{ model: 'Zero cache rate', tokens: 10, usd: 0 }];
+  vm.runInContext('renderBoard(board)', ui);
+  assert.equal(nodes.kpiCacheVal.textContent, '$0.00');
+  assert.match(nodes.kpiCacheSub.innerHTML, /Zero cache rate/);
+  assert.doesNotMatch(nodes.kpiCacheSub.innerHTML, /Other models|No usage/);
+  board.summary = { totalTokens: 0, totalUsd: 0 };
+  board.modelBreakdown = [];
+  vm.runInContext('renderBoard(board)', ui);
+  assert.equal(nodes.kpiCacheVal.textContent, '—');
+  assert.equal(nodes.kpiClientSplit.textContent, '');
+  assert.match(nodes.kpiCacheSub.innerHTML, /No usage/);
+});
+
+test('member list and model mix display exactly three token parts, including zero values, in both languages', async () => {
+  const { renderScriptCore } = await import('../packages/server-core/src/ui/script-core.mjs');
+  const { SCRIPT_BOARD } = await import('../packages/server-core/src/ui/script-board.mjs');
+  const nodes = { memberRows: {}, modelList: {}, tokenMixBar: {} };
+  const counts = { inputTokens: 0, outputTokens: 12_345, cacheReadTokens: 2_400_000, thinkingTokens: 6_000 };
+  const ui = vm.createContext({
+    URLSearchParams, location: {}, navigator: { language: 'zh' }, localStorage: { getItem: () => '' },
+    document: { documentElement: { dataset: {} }, getElementById: id => nodes[id] || null,
+      querySelectorAll: () => [], addEventListener() {} },
+    board: { tokensBreakdown: { ...counts, totalTokens: 2_412_345 },
+      members: [{ id: 'm', name: 'Demo', ...counts, usedTokens: 2_412_345, steps: 5 }] },
+  });
+  vm.runInContext(renderScriptCore() + '\n' + SCRIPT_BOARD, ui);
+  for (const [locale, labels] of [['zh', ['未缓存输入', '缓存命中输入', '输出']], ['en', ['New input', 'Cached input', 'Output']]]) {
+    ui.locale = locale;
+    vm.runInContext('lang = locale; renderMemberRows(board); renderModelBreakdown(board);', ui);
+    for (const node of [nodes.memberRows, nodes.tokenMixBar]) {
+      const pairs = [...node.innerHTML.matchAll(/<\/span>([^<]+)<\/dt><dd class="mono">([^<]+)<\/dd>/g)];
+      assert.deepEqual(pairs.map(m => m[1]), labels);
+      assert.deepEqual(pairs.map(m => m[2]), ['0', '2.40M', '12.3k']);
+    }
+  }
+});
+
 test('Percentage-first quota allocation: auto-equal split, mixed pinned + auto shares, 1-member non-alarm, relative over-share, and pool Credits mode', async () => {
   const db = createSqliteAdapter(':memory:');
   const now = Date.UTC(2026, 10, 29, 10, 0, 0);

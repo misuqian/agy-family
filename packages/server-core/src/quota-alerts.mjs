@@ -2,6 +2,7 @@
 // and deduped member/master threshold alerts.
 
 import { familyUsageParams, familyUsageSql } from './usage-coverage.mjs';
+import { UsdSum } from '../../core/src/pricing.mjs';
 import { normalizeModelName } from '../../core/src/protobuf.mjs';
 import { quotaWindowProblem } from '../../core/src/quota-windows.mjs';
 import { randomId } from './crypto.mjs';
@@ -406,12 +407,13 @@ export async function maybeRecordSoloQuotaSamples({
         Math.max(0, Number(r.output_tokens) || 0) +
         Math.max(0, Number(r.cache_read_tokens) || 0);
       const st = Math.max(0, Number(r.steps) || 0);
-      if (!curTotals[r.member_id]) curTotals[r.member_id] = { usd: 0, tokens: 0, steps: 0 };
-      curTotals[r.member_id].usd = roundUsd(curTotals[r.member_id].usd + usd);
+      if (!curTotals[r.member_id]) curTotals[r.member_id] = { usd: new UsdSum(), tokens: 0, steps: 0 };
+      curTotals[r.member_id].usd.add(usd);
       curTotals[r.member_id].tokens += tok;
       curTotals[r.member_id].steps += st;
     }
 
+    for (const totals of Object.values(curTotals)) totals.usd = totals.usd.total;
     const queueBaselineSave = () => {
       baselineWriteStmts.push({
         sql: `INSERT INTO quota_solo_baselines (pool, remaining_pct, reset_at, observed_at, member_totals_json, updated_at)

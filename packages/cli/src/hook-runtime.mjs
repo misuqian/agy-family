@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { AGY_FAMILY_VERSION, buildSyncPayload, getOrCreateSharedDeviceId, listMasterConfigs, withSqliteFileLock } from '../../core/src/index.mjs';
+import { AGY_FAMILY_VERSION, buildSyncPayload, getOrCreateSharedDeviceId, listMasterConfigs, roundUsd, UsdSum, withSqliteFileLock } from '../../core/src/index.mjs';
 import { checkActiveAccount, readAccountWindows } from '../../core/src/account-windows.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../../core/src/fs-json.mjs';
 import { readClientMemberships, resolveMembershipStateDir, stageLocalTurnSnapshot } from './client-state.mjs';
@@ -77,14 +77,15 @@ export function showLocalQuotaReminder({
 }
 
 function estimateLocalTotals(buckets = []) {
-  return buckets.reduce(
-    (sum, bucket) => ({
-      usd: sum.usd + Math.max(0, Number(bucket?.estUsd) || 0),
-      steps: sum.steps + Math.max(0, Number(bucket?.steps) || 0),
-      tokens: sum.tokens + Math.max(0, Number(bucket?.inputTokens) || 0) + Math.max(0, Number(bucket?.outputTokens) || 0) + Math.max(0, Number(bucket?.cacheReadTokens) || 0),
-    }),
-    { usd: 0, steps: 0, tokens: 0 },
-  );
+  const usd = new UsdSum();
+  let steps = 0;
+  let tokens = 0;
+  for (const bucket of buckets) {
+    usd.add(Math.max(0, Number(bucket?.estUsd) || 0));
+    steps += Math.max(0, Number(bucket?.steps) || 0);
+    tokens += Math.max(0, Number(bucket?.inputTokens) || 0) + Math.max(0, Number(bucket?.outputTokens) || 0) + Math.max(0, Number(bucket?.cacheReadTokens) || 0);
+  }
+  return { usd: usd.total, steps, tokens };
 }
 
 function reportFingerprint(payload, totals) {
@@ -195,10 +196,10 @@ export async function triggerHookReport({
     const previous = readJsonSafe(path) || {};
     const lastReportAt = Number(previous.lastReportAt) || 0;
     const hasReading = Number.isFinite(localUsd) && localUsd >= 0;
-    const threshold = hasReading && quotaBase > 0 ? quotaBase * QUOTA_CHANGE_THRESHOLD : 0;
+    const threshold = hasReading && quotaBase > 0 ? roundUsd(quotaBase * QUOTA_CHANGE_THRESHOLD) : 0;
     const sameScope = (previous.scope || '') === scope;
     const usageDelta = hasReading && sameScope && Number.isFinite(previous.lastReportedUsd)
-      ? localUsd - previous.lastReportedUsd : 0;
+      ? roundUsd(localUsd - previous.lastReportedUsd) : 0;
     const thresholdReached = threshold > 0 && usageDelta >= threshold;
     const detail = { thresholdReached, usageDelta, threshold };
     if (!force && !thresholdReached && lastReportAt > 0 && now >= lastReportAt && now - lastReportAt < REPORT_INTERVAL_MS) {

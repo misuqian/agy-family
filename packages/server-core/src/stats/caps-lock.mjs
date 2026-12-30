@@ -2,6 +2,7 @@
 // and shared AI Credits reconciliation.
 
 import { familyUsageParams, familyUsageSql } from '../usage-coverage.mjs';
+import { UsdSum } from '../../../core/src/pricing.mjs';
 import { clampSyncIntervalSeconds } from '../../../core/src/sync-interval-policy.mjs';
 import { DEFAULT_SETTINGS, INTERNAL_SETTING_KEYS } from '../schema.mjs';
 import { computeBucketUsdServer, DAY_MS, HOUR_MS, roundPct, roundUsd } from './pricing-format.mjs';
@@ -571,9 +572,11 @@ export function evaluateMemberLockState({
 
 export function evaluateCapStatus(usedUsd, capUsd, warnPct = 80) {
   if (!capUsd || capUsd <= 0) return { pct: 0, status: 'ok' };
-  const pct = Math.round((usedUsd / capUsd) * 1000) / 10;
-  if (pct >= 100) return { pct, status: 'over' };
-  if (pct >= warnPct) return { pct, status: 'warn' };
+  // Display percentages may round up to the threshold before the bill does.
+  const rawPct = (usedUsd / capUsd) * 100;
+  const pct = roundPct(rawPct);
+  if (Number(usedUsd) >= Number(capUsd)) return { pct, status: 'over' };
+  if (rawPct >= warnPct - 1e-9) return { pct, status: 'warn' };
   return { pct, status: 'ok' };
 }
 
@@ -594,20 +597,20 @@ export function computeMemberCapsFromBuckets(rows, member, settings, now = Date.
     cycleResetDay: settings.cycleResetDay,
   });
 
-  let dailyUsedUsd = 0;
-  let weeklyUsedUsd = 0;
-  let cycleUsedUsd = 0;
+  const daily = new UsdSum();
+  const weekly = new UsdSum();
+  const cycle = new UsdSum();
   for (const r of rows || []) {
     if (r.member_id !== undefined && r.member_id !== member.id) continue;
     const usd = computeBucketUsdServer(r, settings);
-    if (r.bucket_hour_ms >= dailyWin.startMs) dailyUsedUsd += usd;
-    if (r.bucket_hour_ms >= weeklyWin.startMs) weeklyUsedUsd += usd;
-    if (r.bucket_hour_ms >= cycleWin.startMs) cycleUsedUsd += usd;
+    if (r.bucket_hour_ms >= dailyWin.startMs) daily.add(usd);
+    if (r.bucket_hour_ms >= weeklyWin.startMs) weekly.add(usd);
+    if (r.bucket_hour_ms >= cycleWin.startMs) cycle.add(usd);
   }
 
-  dailyUsedUsd = roundUsd(dailyUsedUsd);
-  weeklyUsedUsd = roundUsd(weeklyUsedUsd);
-  cycleUsedUsd = roundUsd(cycleUsedUsd);
+  const dailyUsedUsd = daily.total;
+  const weeklyUsedUsd = weekly.total;
+  const cycleUsedUsd = cycle.total;
 
   const dailyCapUsd = resolveMemberCap(member, 'today', settings);
   const weeklyCapUsd = resolveMemberCap(member, '7d', settings);

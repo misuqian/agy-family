@@ -676,8 +676,8 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
   const h1 = Math.floor(now / HOUR_MS) * HOUR_MS;
   // 1. All 3 devices register full coverage at 90% remaining (10% consumed):
   // Alice uses 250k output tokens of Gemini 4 Carbon ($20/M -> $5.00 real display USD, $15.00 3x quota weight).
-  // Bob uses 666,667 output tokens of Gemini 4 Hydrogen ($7.5/M -> $5.00 real display USD, $5.00 1x quota weight).
-  // Weight ratio = 15 : 5 (75% : 25% of 10% consumed -> Alice 7.5%, Bob 2.5%), while real display USD = $5 + $5 = $10.00!
+  // Bob uses 666,667 Hydrogen output tokens at $7.5/M. Keep the fractional cent in the snapshot.
+  const hydrogenUsd = 666_667 * 7.5 / 1_000_000;
   await api('/api/sync', {
     method: 'POST',
     token: alice.token,
@@ -727,11 +727,13 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
   // Verify #50 decoupling: snapshot stores real display USD ($10.00), NOT 3x quota-weight USD ($20.00),
   // while poolUsedPct honors Carbon's 3x pool weight (Alice 7.5% vs Bob 2.5%).
   let snap = await db.get("SELECT * FROM weekly_pool_snapshots WHERE pool = 'gemini'");
-  assert.equal(snap.total_usd, 10);
-  assert.equal(snap.total_weight_usd, 20);
+  assert.equal(snap.total_usd, 5 + hydrogenUsd);
+  assert.equal(snap.total_weight_usd, 15 + hydrogenUsd);
+  assert.equal(snap.total_usd.toFixed(2), '10.00');
   const preShares = JSON.parse(snap.member_shares_json);
   assert.equal(preShares.find((s) => s.id === alice.member.id).poolUsedPct, 7.5);
   assert.equal(preShares.find((s) => s.id === alice.member.id).usd, 5);
+  assert.equal(preShares.find((s) => s.id === bob.member.id).usd, hydrogenUsd);
   assert.equal(preShares.find((s) => s.id === bob.member.id).poolUsedPct, 2.5);
 
   // 2. Codex P2 jitter boundary + #30 offline pendingCoveragePct:
@@ -817,7 +819,7 @@ test('weekly_pool_snapshots hardening: defers clock seal on tolerated future res
     body: { quotaMultipliers: { 'gemini-4-carbon': 5 } },
   });
   let ov = await api('/api/admin/overview');
-  assert.equal(ov.quotaHistory.periods.previous.pools.gemini.totalUsd, 10);
+  assert.equal(ov.quotaHistory.periods.previous.pools.gemini.totalUsd, 5 + hydrogenUsd);
   assert.equal(ov.quotaHistory.periods.previous.pools.gemini.byMember[alice.member.id].poolUsedPct, 7.5);
 
   // Bob backfills 1 tiny pre-reset step (1,000 input tokens = $0.0015) while Carol is STILL offline:

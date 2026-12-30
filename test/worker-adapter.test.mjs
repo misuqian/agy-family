@@ -712,6 +712,16 @@ test('daily totals above 2^31 count cached input once and keep Carbon weighting 
   assert.equal(board.members[0].steps, 5000);
   assert.equal(board.members[0].cacheHitPct, 94.1);
   assert.equal(detail.periodTokens, total);
+  // $4 / $20 / $0.20 per million. Neither repeated sync nor the quota
+  // multiplier nor the thinking subset may inflate the API equivalent.
+  assert.equal(board.summary.totalUsd, 1327.398);
+  assert.equal(detail.periodUsd, 1327.398);
+  for (const row of [board.tokensBreakdown, board.members[0], board.dailyTrend.at(-1), detail.tokensBreakdown, detail.devices[0]]) {
+    assert.equal(row.inputTokens, 141_580_000);
+    assert.equal(row.outputTokens, 15_580_000);
+    assert.equal(row.cacheReadTokens, 2_247_390_000);
+    assert.equal(row.inputTokens + row.outputTokens + row.cacheReadTokens, total);
+  }
   assert.equal(board.hourly.reduce((sum, row) => sum + row.tokens, 0), total);
   assert.equal(board.modelBreakdown.reduce((sum, row) => sum + row.tokens, 0), total);
   assert.equal(board.tokenSpeedPrediction.sampleTokens, 31_432_000);

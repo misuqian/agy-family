@@ -1220,7 +1220,7 @@ document.getElementById('memberTableHead')?.addEventListener('click', (e) => {
 document.getElementById('exportCsvBtn').addEventListener('click', async () => {
   const btn = document.getElementById('exportCsvBtn');
   await withBtnLoading(btn, async () => {
-    const qs = buildBoardQueryParams(true);
+    const qs = buildBoardQueryParams();
     try {
       const res = await fetch('/api/board/export.csv?' + qs.toString(), { headers: viewHeaders(), credentials: 'same-origin', redirect: 'error' });
       if (!res.ok) return;

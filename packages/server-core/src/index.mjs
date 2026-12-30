@@ -279,6 +279,7 @@ export function createApp({
           period,
           from,
           to,
+          source: url.searchParams.get('source'),
           envDefaults,
           now,
           preloadedSettings: settings,

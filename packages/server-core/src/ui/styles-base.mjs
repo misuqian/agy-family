@@ -1619,6 +1619,9 @@ export const STYLES_BASE = `  :root {
     transition: border-color 0.12s ease;
   }
   .kpi-card.clickable:hover { border-color: var(--hairline-strong); background: var(--canvas-soft); }
+  #tokenUsageCard { order: 2; }
+  #apiEstimateCard { order: 3; }
+  #quotaStatusCard { order: 4; }
   .kpi-head {
     width: 100%;
     display: flex;
@@ -1638,6 +1641,35 @@ export const STYLES_BASE = `  :root {
   }
   #heroTokenRate { font-size: 11px; cursor: help; word-break: keep-all; text-wrap: balance; }
   #heroTokenRate:empty { display: none; }
+  #heroTokenSplit:empty { display: none; }
+  .token-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px 8px;
+    text-align: left;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--body);
+    cursor: help;
+  }
+  .token-split dt { display: flex; align-items: center; gap: 4px; }
+  .token-split .dot { width: 6px; height: 6px; }
+  .token-split dd { font-weight: 500; color: var(--ink); }
+  .token-split-left {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .token-split-output {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    padding-left: 8px;
+    border-left: 1px solid var(--hairline-soft);
+  }
+  .token-split-output > div { width: 100%; }
+  #heroTokenSplit .token-split dd { font-size: 13px; padding-left: 10px; }
   #kpiMasterMeta {
     display: inline-flex;
     align-items: center;
@@ -1671,6 +1703,28 @@ export const STYLES_BASE = `  :root {
     color: var(--muted);
     white-space: normal;
     word-break: break-word;
+  }
+  .api-cost-breakdown {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+  }
+  .api-cost-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .api-cost-row > span {
+    min-width: 0;
+    word-break: break-word;
+  }
+  .api-cost-row strong {
+    flex-shrink: 0;
+    color: var(--ink);
+    font-weight: 500;
   }
 
   /* Badges & Pills */
@@ -2029,6 +2083,20 @@ export const STYLES_BASE = `  :root {
   .meter-track.is-compact { height: 4px; }
 
   .spend-cell { font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .token-total { font-weight: 500; }
+  @media (min-width: 641px) {
+    .member-tokens .token-split {
+      width: 100%;
+      min-width: 0;
+      margin: 3px auto;
+      row-gap: 2px;
+      font-size: 10.5px;
+    }
+    .member-tokens .token-split > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+    .member-tokens .token-split .token-split-left { flex-direction: column; }
+    .member-tokens .token-split .token-split-output { display: flex; }
+    .member-tokens .sub-cell { font-size: 10px; }
+  }
   .sub-cell { font-size: 11px; line-height: 1.35; color: var(--muted); margin-top: 2px; }
   td.r .sub-cell {
     display: flex;

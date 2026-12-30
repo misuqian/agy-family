@@ -53,33 +53,13 @@ export const BUILTIN_RATES_MAP = Object.freeze({
   'gpt-oss-120b': Object.freeze({ label: 'GPT-OSS 120B', input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0.15 }),
 });
 
-// Broad family pattern fallback inside Tier 3 (when an unlisted minor variant name appears)
-export const BUILTIN_RATES = Object.freeze([
-  Object.freeze({ id: 'claude-opus-5-5', pattern: /opus.*5\.5/i, label: 'Claude Opus 5.5', input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 5.0 }),
-  Object.freeze({ id: 'claude-sonnet-5-5', pattern: /sonnet.*5\.5/i, label: 'Claude Sonnet 5.5', input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 2.5 }),
-  Object.freeze({ id: 'claude-haiku-5-5', pattern: /haiku.*5\.5/i, label: 'Claude Haiku 5.5', input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }),
-  Object.freeze({ id: 'claude-fable', pattern: /fable/i, label: 'Claude Fable', input: 10.0, output: 50.0, cacheRead: 0.25, cacheWrite: 12.5 }),
-  Object.freeze({ id: 'claude-opus-4-6', pattern: /opus/i, label: 'Claude Opus', input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25 }),
-  Object.freeze({ id: 'claude-sonnet-4-6', pattern: /sonnet/i, label: 'Claude Sonnet', input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 }),
-  Object.freeze({ id: 'claude-haiku-4-5', pattern: /haiku/i, label: 'Claude Haiku', input: 1.0, output: 5.0, cacheRead: 0.1, cacheWrite: 1.25 }),
-  Object.freeze({ id: 'gemini-4-neon', pattern: /neon/i, label: 'Gemini 4 Neon', input: 3.0, output: 15.0, cacheRead: 0.15, cacheWrite: 3.0 }),
-  Object.freeze({ id: 'gemini-4-carbon', pattern: /carbon/i, label: 'Gemini 4 Carbon', input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 4.0 }),
-  Object.freeze({ id: 'gemini-4-argon', pattern: /argon/i, label: 'Gemini 4 Argon', input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 4.0 }),
-  Object.freeze({ id: 'gemini-4-hydrogen', pattern: /hydrogen/i, label: 'Gemini 4 Hydrogen', input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 }),
-  Object.freeze({ id: 'gemini-helium', pattern: /helium/i, label: 'Gemini Helium', input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.5 }),
-  Object.freeze({ id: 'gemini-3.8-flash', pattern: /3\.[678].*flash/i, label: 'Gemini 3.8 Flash', input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0.75 }),
-  Object.freeze({ id: 'gemini-3.5-flash-lite', pattern: /3\.5.*flash.*lite/i, label: 'Gemini 3.5 Flash Lite', input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0.3 }),
-  Object.freeze({ id: 'gemini-3.1-flash-lite', pattern: /3\.1.*flash.*lite/i, label: 'Gemini 3.1 Flash Lite', input: 0.25, output: 1.5, cacheRead: 0.025, cacheWrite: 0.25 }),
-  Object.freeze({ id: 'gemini-2.5-flash-lite', pattern: /2\.5.*flash.*lite/i, label: 'Gemini 2.5 Flash-Lite', input: 0.1, output: 0.4, cacheRead: 0.01, cacheWrite: 0.1 }),
-  Object.freeze({ id: 'gemini-3-pro', pattern: /gemini[- ]?3.*pro/i, label: 'Gemini 3 Pro', input: 2.0, output: 12.0, cacheRead: 0.2, cacheWrite: 2.0 }),
-  Object.freeze({ id: 'gemini-3-flash', pattern: /gemini[- ]?3.*flash/i, label: 'Gemini 3 Flash', input: 0.5, output: 3.0, cacheRead: 0.05, cacheWrite: 0.5 }),
-  Object.freeze({ id: 'gemini-2.5-pro', pattern: /pro/i, label: 'Gemini Pro', input: 1.25, output: 10.0, cacheRead: 0.125, cacheWrite: 1.25 }),
-  Object.freeze({ id: 'gemini-2.5-flash', pattern: /flash/i, label: 'Gemini Flash', input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0.3 }),
-  Object.freeze({ id: 'gpt-oss-120b', pattern: /gpt[- ]?oss/i, label: 'GPT-OSS 120B', input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0.15 }),
-  Object.freeze({ id: 'gpt', pattern: /gpt/i, label: 'GPT', input: 1.5, output: 6.0, cacheRead: 0.15, cacheWrite: 1.5 }),
-]);
+// Keep the exported pattern list in sync with the rate table. Never infer a price
+// from a word like "pro" or "flash" somewhere in an unrelated model name.
+export const BUILTIN_RATES = Object.freeze(Object.entries(BUILTIN_RATES_MAP).map(([id, rate]) =>
+  Object.freeze({ id, ...rate, pattern: new RegExp('^' + id.replaceAll('-', '[ ._-]+') + '$', 'i') }),
+));
 
-// Conservative fallback rate ONLY for completely unmapped raw enum IDs (e.g. Model #9999)
+// Unlisted models get an explicitly marked estimate, never a neighbouring variant's price.
 export const FALLBACK_UNKNOWN_RATE = Object.freeze({
   id: 'unknown-fallback',
   label: 'Unknown (Est.)',
@@ -99,22 +79,26 @@ export const BUILTIN_QUOTA_MULTIPLIERS = Object.freeze({
 });
 
 export const BUILTIN_QUOTA_MULTIPLIER_PATTERNS = Object.freeze([
-  Object.freeze({ id: 'gemini-4-carbon', pattern: /carbon/i, multiplier: 3.0 }),
+  Object.freeze({ id: 'gemini-4-carbon', pattern: /(?:^|[^a-z0-9])carbon(?:$|[^a-z0-9])/i, multiplier: 3.0 }),
 ]);
 
-const GEMINI_SHORT_FAMILY_PREFIX_RE = /^gemini-(neon|carbon|argon|hydrogen)(?=-|$)/;
+const GEMINI_SHORT_FAMILY_PREFIX_RE = /^(?:gemini-)?(neon|carbon|argon|hydrogen)(?=-|$)/;
 const PROVIDER_PREFIX_RE = /^(?:google|anthropic|openai|vertex_ai|gemini)\//i;
-const TRAILING_EFFORT_OR_DATE_TOKEN_RE = /-(?:thinking|low|medium|high|xhigh|extra|max|latest|orchestrator|20\d{6})$/;
+const TRAILING_EFFORT_RE = /-(?:thinking|low|medium|high|xhigh|extra|max|latest|orchestrator)$/;
 
-export function canonicalizeModelMultiplierKey(rawName) {
+export function canonicalizeModelKey(rawName) {
   const strippedProvider = String(rawName || '').trim().replace(PROVIDER_PREFIX_RE, '');
   let key = normalizeModelKey(strippedProvider);
-  while (TRAILING_EFFORT_OR_DATE_TOKEN_RE.test(key)) {
-    key = key.replace(TRAILING_EFFORT_OR_DATE_TOKEN_RE, '');
+  while (TRAILING_EFFORT_RE.test(key)) {
+    key = key.replace(TRAILING_EFFORT_RE, '');
   }
-  key = key.replace(GEMINI_SHORT_FAMILY_PREFIX_RE, 'gemini-4-$1');
-  return key;
+  return key
+    .replace(GEMINI_SHORT_FAMILY_PREFIX_RE, 'gemini-4-$1')
+    .replace(/^(?:gemini-4-)?helium(?=-|$)/, 'gemini-helium')
+    .replace(/^(opus|sonnet|haiku|fable)(?=-\d)/, 'claude-$1');
 }
+
+export const canonicalizeModelMultiplierKey = canonicalizeModelKey;
 
 export function normalizeQuotaMultiplierValue(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
@@ -329,72 +313,43 @@ const MAX_MEMO_MODELS_PER_PAIR = 512;
 function compileRatesMap(ratesMap) {
   let compiled = compiledRateMaps.get(ratesMap);
   if (compiled) return compiled;
-  const exact = new Map();
-  const entries = [];
-  for (const [k, r] of Object.entries(ratesMap)) {
-    if (!isValidRateEntry(r)) continue;
-    exact.set(k, r);
-    const nk = normalizeModelKey(k);
-    if (!nk) continue;
-    entries.push({ k, kLower: k.toLowerCase(), nk, entry: r });
+  compiled = new Map();
+  for (const [key, rate] of Object.entries(ratesMap)) {
+    if (!isValidRateEntry(rate)) continue;
+    const id = canonicalizeModelKey(key);
+    // An explicit canonical entry wins over aliases regardless of insertion order.
+    if (id && (key === id || !compiled.has(id))) compiled.set(id, rate);
   }
-  compiled = { exact, entries };
   compiledRateMaps.set(ratesMap, compiled);
   return compiled;
 }
 
-function matchFromMap(normKey, rawLower, ratesMap, sourceLabel) {
-  if (!ratesMap || typeof ratesMap !== 'object') return null;
-  const { exact, entries } = compileRatesMap(ratesMap);
+// A dated preview may inherit the preview or base rate, never the reverse.
+// Version numbers, Lite, Image and other distinct IDs are part of the model.
+function matchingModelKey(id, map) {
+  if (map.has(id)) return id;
+  const undated = id.replace(/-20\d{2}-?\d{2}-?\d{2}$/, '')
+    .replace(/(-(preview|exp|experimental))(?:-\d+)+$/, '$1');
+  if (undated !== id && map.has(undated)) return undated;
+  const base = undated.replace(/-(?:preview|exp|experimental)$/, '');
+  return base !== undated && map.has(base) ? base : null;
+}
 
-  // 1. Exact normalized ID match (e.g. "claude-opus-5-5", "gemini-4-hydrogen")
-  if (normKey && exact.has(normKey)) {
-    const r = exact.get(normKey);
-    return Object.freeze({
-      id: normKey,
-      label: r.label || normKey,
-      input: r.input,
-      output: r.output,
-      cacheRead: r.cacheRead ?? 0,
-      cacheWrite: r.cacheWrite ?? r.input,
-      source: sourceLabel,
-    });
-  }
-
-  // 2. Longest normalized key prefix/substring match (prefer specific version matches)
-  let bestEntry = null;
-  let bestKey = null;
-  let bestScore = 0;
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i];
-    if (normKey === item.nk) {
-      bestKey = item.k;
-      bestEntry = item.entry;
-      bestScore = 10_000;
-      break;
-    }
-    if ((normKey && (normKey.includes(item.nk) || item.nk.includes(normKey))) || rawLower.includes(item.kLower)) {
-      const score = item.nk.length;
-      if (score > bestScore) {
-        bestScore = score;
-        bestKey = item.k;
-        bestEntry = item.entry;
-      }
-    }
-  }
-
-  if (bestKey && bestEntry) {
-    return Object.freeze({
-      id: bestKey,
-      label: bestEntry.label || bestKey,
-      input: bestEntry.input,
-      output: bestEntry.output,
-      cacheRead: bestEntry.cacheRead ?? 0,
-      cacheWrite: bestEntry.cacheWrite ?? bestEntry.input,
-      source: sourceLabel,
-    });
-  }
-  return null;
+function matchFromMap(id, ratesMap, source) {
+  if (!id || !ratesMap || typeof ratesMap !== 'object') return null;
+  const rates = compileRatesMap(ratesMap);
+  const key = matchingModelKey(id, rates);
+  const rate = rates.get(key);
+  if (!rate) return null;
+  return {
+    id: key,
+    label: rate.label || key,
+    input: rate.input,
+    output: rate.output,
+    cacheRead: rate.cacheRead,
+    cacheWrite: rate.cacheWrite ?? rate.input,
+    source,
+  };
 }
 
 // Optional Node-side local pricing provider hook (auto-registered by `pricing-node.mjs` in CLI/Extension)
@@ -438,44 +393,17 @@ export function lookupRates(
   const memoKey = `${fallback ? '1' : '0'}:${raw}`;
   if (memoSlot.has(memoKey)) return memoSlot.get(memoKey);
 
-  const rawLower = raw.toLowerCase();
-  const normKey = normalizeModelKey(raw);
-  let resolved = null;
-
-  // Tier 1: User / Admin custom overrides
-  resolved = matchFromMap(normKey, rawLower, resolvedCustom, 'custom');
-
-  // Tier 2: Synced pricing cache (`models.dev` -> `litellm`)
-  if (!resolved) {
-    const cacheRates = resolvedCache?.rates || (resolvedCache && !resolvedCache.version ? resolvedCache : null);
-    const cacheLabel = resolvedCache?.source ? `cache:${resolvedCache.source}` : 'cache';
-    resolved = matchFromMap(normKey, rawLower, cacheRates, cacheLabel);
-  }
-
-  // Tier 3a: Calibrated built-in exact / longest-key map (seeded from models.dev)
-  if (!resolved) {
-    resolved = matchFromMap(normKey, rawLower, BUILTIN_RATES_MAP, 'builtin');
-  }
-
-  // Tier 3b: Broad model-family regex fallback
-  if (!resolved) {
-    for (const rate of BUILTIN_RATES) {
-      if (rate.pattern.test(raw)) {
-        resolved = Object.freeze({
-          id: rate.id,
-          label: rate.label,
-          input: rate.input,
-          output: rate.output,
-          cacheRead: rate.cacheRead,
-          cacheWrite: rate.cacheWrite,
-          source: 'builtin',
-        });
-        break;
-      }
-    }
-  }
-
-  const finalResult = resolved || (fallback ? FALLBACK_UNKNOWN_RATE : null);
+  const id = canonicalizeModelKey(raw);
+  const cacheRates = resolvedCache?.rates || (resolvedCache && !resolvedCache.version ? resolvedCache : null);
+  const cacheLabel = resolvedCache?.source ? 'cache:' + resolvedCache.source : 'cache';
+  // An omitted cache rate may inherit a known price for this model. Explicit
+  // zero remains free and must not be replaced by a lower-tier price.
+  const custom = matchFromMap(id, resolvedCustom, 'custom');
+  const cached = custom?.cacheRead == null ? matchFromMap(id, cacheRates, cacheLabel) : null;
+  const builtin = (custom?.cacheRead ?? cached?.cacheRead) == null ? matchFromMap(id, BUILTIN_RATES_MAP, 'builtin') : null;
+  const resolved = custom || cached || builtin;
+  if (resolved) resolved.cacheRead ??= cached?.cacheRead ?? builtin?.cacheRead ?? 0;
+  const finalResult = resolved ? Object.freeze(resolved) : (fallback ? FALLBACK_UNKNOWN_RATE : null);
   if (memoSlot.size >= MAX_MEMO_MODELS_PER_PAIR) memoSlot.clear();
   memoSlot.set(memoKey, finalResult);
   return finalResult;
@@ -483,6 +411,50 @@ export function lookupRates(
 
 export function isKnownModelRate(modelName, opts = {}) {
   return lookupRates(modelName, { ...opts, fallback: false }) !== null;
+}
+
+// Rates are USD per million. Do not round individual buckets: even one cache
+// read can contribute to the final cent after aggregating across devices.
+export function priceTokenUsage(rates, { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 }) {
+  const inputCost = Math.max(0, Number(input) || 0) * rates.input;
+  const outputCost = Math.max(0, Number(output) || 0) * rates.output;
+  const cacheReadCost = Math.max(0, Number(cacheRead) || 0) * (rates.cacheRead ?? 0);
+  const cacheWriteCost = Math.max(0, Number(cacheWrite) || 0) * (rates.cacheWrite ?? rates.input);
+  return {
+    inputUsd: inputCost / 1_000_000,
+    outputUsd: outputCost / 1_000_000,
+    cacheReadUsd: cacheReadCost / 1_000_000,
+    usd: (inputCost + outputCost + cacheReadCost + cacheWriteCost) / 1_000_000,
+  };
+}
+
+// Four decimal places per million correspond to ten places per token. Remove
+// floating-point noise only after summing, before comparing or returning totals.
+export function roundUsd(total) {
+  return Math.round((Number(total) || 0) * 1e10) / 1e10;
+}
+
+// Kahan summation keeps a small rounding error from accumulating over many
+// hours and pushing a half-cent below the display or cap threshold.
+export class UsdSum {
+  #sum = 0;
+  #error = 0;
+
+  add(usd) {
+    const adjusted = usd - this.#error;
+    const next = this.#sum + adjusted;
+    this.#error = (next - this.#sum) - adjusted;
+    this.#sum = next;
+  }
+
+  // Subscription weights can be smaller than one unit of API currency.
+  get raw() {
+    return this.#sum;
+  }
+
+  get total() {
+    return roundUsd(this.#sum);
+  }
 }
 
 export function estimateUsageUsd({
@@ -497,14 +469,7 @@ export function estimateUsageUsd({
   fallback = true,
 } = {}) {
   const rates = lookupRates(model, { customPricing, pricingCache, useLocalSources, fallback });
-  if (!rates) return 0;
-  const usd =
-    (Math.max(0, Number(input) || 0) * rates.input +
-      Math.max(0, Number(output) || 0) * rates.output +
-      Math.max(0, Number(cacheRead) || 0) * rates.cacheRead +
-      Math.max(0, Number(cacheWrite) || 0) * rates.cacheWrite) /
-    1_000_000;
-  return Math.round(usd * 10_000) / 10_000;
+  return rates ? priceTokenUsage(rates, { input, output, cacheRead, cacheWrite }).usd : 0;
 }
 
 export function estimateCacheSavedUsd({
@@ -520,7 +485,7 @@ export function estimateCacheSavedUsd({
   const rates = lookupRates(model, { customPricing, pricingCache, useLocalSources, fallback });
   if (!rates) return 0;
   const delta = Math.max(0, Number(rates.input || 0) - Number(rates.cacheRead || 0));
-  return Math.round(((cached * delta) / 1_000_000) * 10_000) / 10_000;
+  return (cached * delta) / 1_000_000;
 }
 
 const compiledMultiplierMaps = new WeakMap();
@@ -550,39 +515,19 @@ function compileMultipliersMap(multMap) {
   return compiled;
 }
 
-function stripModelVariantSuffix(canonicalKey) {
-  let key = String(canonicalKey || '').replace(/-(?:preview|exp|experimental)(?:-\d+)*$/, '');
-  while (TRAILING_EFFORT_OR_DATE_TOKEN_RE.test(key)) {
-    key = key.replace(TRAILING_EFFORT_OR_DATE_TOKEN_RE, '');
-  }
-  return key.replace(GEMINI_SHORT_FAMILY_PREFIX_RE, 'gemini-4-$1');
-}
-
-// Strictly one-way resolution: exact canonical key wins (`inherited: false`), otherwise a `-preview` / `-exp`
-// child inherits from its canonical base model (`inherited: true`). A `-preview` override NEVER bleeds back onto stable base models.
+// Apply the same one-way inheritance to allocation weights and API prices.
 function matchMultiplierFromMap(canonicalKey, multMap, sourceLabel) {
   if (!multMap || typeof multMap !== 'object' || !canonicalKey) return null;
   const { exact } = compileMultipliersMap(multMap);
-  if (exact.has(canonicalKey)) {
-    return Object.freeze({
-      id: canonicalKey,
-      multiplier: exact.get(canonicalKey),
-      source: sourceLabel,
-      isCustom: sourceLabel === 'custom',
-      inherited: false,
-    });
-  }
-  const baseKey = stripModelVariantSuffix(canonicalKey);
-  if (baseKey && baseKey !== canonicalKey && exact.has(baseKey)) {
-    return Object.freeze({
-      id: baseKey,
-      multiplier: exact.get(baseKey),
-      source: sourceLabel,
-      isCustom: sourceLabel === 'custom',
-      inherited: true,
-    });
-  }
-  return null;
+  const id = matchingModelKey(canonicalKey, exact);
+  if (!id) return null;
+  return Object.freeze({
+    id,
+    multiplier: exact.get(id),
+    source: sourceLabel,
+    isCustom: sourceLabel === 'custom',
+    inherited: id !== canonicalKey,
+  });
 }
 
 export function lookupDefaultQuotaMultiplier(modelName) {

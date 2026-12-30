@@ -375,10 +375,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
             input: inputTokens,
             output: outputTokens,
             cacheRead: cacheReadTokens,
-            customPricing: settings.customPricing || null,
-            pricingCache: settings.pricingCache || null,
-            useLocalSources: false,
-            fallback: true,
+            ...rateCheckOpts,
           })
         : 0;
       const estUsd = hasTokens ? Math.max(0, serverEstUsd) : 0;
@@ -438,7 +435,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     if (normalizedBuckets.length > 0) {
       preReadSpecs.push({
         key: 'existingBuckets',
-        sql: 'SELECT bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, est_usd, native_forks_fixed FROM usage_buckets WHERE member_id = ? AND device_id = ? AND bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
+        sql: 'SELECT bucket_hour_ms, source, model, input_tokens, output_tokens, cache_read_tokens, thinking_tokens, steps, native_forks_fixed FROM usage_buckets WHERE member_id = ? AND device_id = ? AND bucket_hour_ms >= ? AND bucket_hour_ms <= ?',
         params: [member.id, deviceId, minHour, maxHour],
       });
     }
@@ -645,7 +642,15 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           ? Number(ex.input_tokens || 0) + Number(ex.output_tokens || 0) + Number(ex.cache_read_tokens || 0)
           : 0;
         const prevSteps = ex ? Number(ex.steps || 0) : 0;
-        const prevEstUsd = ex ? Number(ex.est_usd || 0) : 0;
+        // Stored estimates can use older rates or precision. Price both sides
+        // identically so repricing alone never counts as fresh consumption.
+        const prevEstUsd = ex ? estimateUsageUsd({
+          model: nb.model,
+          input: ex.input_tokens,
+          output: ex.output_tokens,
+          cacheRead: ex.cache_read_tokens,
+          ...rateCheckOpts,
+        }) : 0;
         const curTok = nb.inputTokens + nb.outputTokens + nb.cacheReadTokens;
         const deltaSteps = Math.max(0, nb.steps - prevSteps);
         const deltaTok = Math.max(0, curTok - prevTok);
@@ -662,7 +667,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
         const qMult = lookupQuotaMultiplier(nb.model, {
           quotaMultipliers: settings.quotaMultipliers || null,
         }).multiplier;
-        if (curTok >= prevTok + 1000 || deltaUsd * qMult >= 0.05) {
+        if (curTok >= prevTok + 1000 || roundUsd(deltaUsd * qMult) >= 0.05) {
           const pk = classifyQuotaPoolForModel(normalizeModelName(nb.model));
           if (pk) increasedPools.add(pk);
         }
@@ -679,16 +684,6 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
           const cacheDrop = nb.cacheReadTokens < Number(ex.cache_read_tokens || 0);
           const thinkingDrop = nb.thinkingTokens < Number(ex.thinking_tokens || 0);
           if (stepDrop || inDrop || outDrop || cacheDrop || thinkingDrop) {
-            const prevUsd = estimateUsageUsd({
-              model: nb.model,
-              input: Number(ex.input_tokens || 0),
-              output: Number(ex.output_tokens || 0),
-              cacheRead: Number(ex.cache_read_tokens || 0),
-              customPricing: settings.customPricing || null,
-              pricingCache: settings.pricingCache || null,
-              useLocalSources: false,
-              fallback: true,
-            });
             rollbackFindings.push({
               index: nb.index,
               source: nb.source,
@@ -696,7 +691,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
               model: nb.model,
               prevSteps: Number(ex.steps || 0),
               nextSteps: nb.steps,
-              prevUsd,
+              prevUsd: prevEstUsd,
               nextUsd: nb.estUsd,
             });
           }
@@ -1092,7 +1087,7 @@ export async function handleSyncRoute({ request, path, now, ctx }) {
     if (
       verified &&
       addedSteps >= 1 &&
-      (addedUsd >= 0.05 || addedTokens >= 2000)
+      (roundUsd(addedUsd) >= 0.05 || addedTokens >= 2000)
     ) {
       const LOCK_BYPASS_GRACE_MS = 3 * 60_000;
       const rawLockMode = normalizeMemberLockMode(member.lock_mode);

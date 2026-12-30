@@ -15,6 +15,33 @@ function fmtQuotaMult(m) {
   return (Math.round(v * 100) / 100) + '×';
 }
 
+const tokenParts = [
+  { key: 'inputTokens', label: 'tokenInput', color: 'var(--tl-read)', cost: 'inputUsd' },
+  { key: 'cacheReadTokens', label: 'tokenCached', color: 'var(--tl-grep)', cost: 'cacheReadUsd' },
+  { key: 'outputTokens', label: 'tokenOutput', color: 'var(--tl-thinking)', cost: 'outputUsd' },
+];
+
+function tokenSummary(row, exact = false) {
+  return tokenParts.map(({ key, label }) => {
+    const count = Number(row[key]) || 0;
+    return t(label) + ' ' + (exact ? count.toLocaleString() : fmtTok(count));
+  }).join(exact ? ' + ' : ' · ');
+}
+
+function renderTokenSplit(row) {
+  const total = Number(row.usedTokens ?? row.totalTokens) || 0;
+  const exact = total.toLocaleString() + ' Tokens = ' + tokenSummary(row, true);
+  const renderPart = ({ key, label, color }) =>
+    '<div><dt><span class="dot" style="background:' + color + '"></span>' + esc(t(label)) + '</dt>' +
+    '<dd class="mono">' + fmtTok(row[key]) + '</dd></div>';
+  const left = tokenParts.filter(({ key }) => key !== 'outputTokens');
+  const output = tokenParts.find(({ key }) => key === 'outputTokens');
+  return '<dl class="token-split" title="' + esc(exact) + '&#10;' + esc(t('tokenSum')) + '">' +
+    '<div class="token-split-left">' + left.map(renderPart).join('') + '</div>' +
+    '<div class="token-split-output">' + renderPart(output) + '</div>' +
+    '</dl>';
+}
+
 function weeklyPendingText(pool, includeMembers = false) {
   const zh = lang === 'zh';
   if (pool.pendingReason === 'stale-quota') return zh ? '额度读数已过期，需刷新' : 'Quota reading is stale. Refresh it.';
@@ -81,6 +108,7 @@ function renderActivityChart(d, opts) {
   const silent = Boolean(opts && opts.silent);
   const svg = document.getElementById('hourlyChart');
   const tip = document.getElementById('chartTip');
+  tip.classList.remove('show');
   const head = document.getElementById('chartHeading');
   const isDaily = chartMode === 'daily';
   const focus = focusedMemberDetail && expandedMemberId === focusedMemberDetail.id ? focusedMemberDetail : null;
@@ -178,7 +206,7 @@ function renderActivityChart(d, opts) {
     }
 
     parts.push(
-      '<g class="h-bar-g" data-lbl="' + esc(lbl) + '" data-pct="' + pctVal + '" data-usd="' + item.usd + '" data-tok="' + (item.tokens || 0) + '" data-steps="' + (item.steps || 0) + '" data-mem="' + esc(memTip) + '">' +
+      '<g class="h-bar-g" data-index="' + i + '" data-lbl="' + esc(lbl) + '" data-mem="' + esc(memTip) + '">' +
         '<rect x="' + (padL + i * slotW).toFixed(1) + '" y="' + padT + '" width="' + slotW.toFixed(1) + '" height="' + plotH + '" fill="transparent" style="cursor:pointer"/>' +
         barRects +
       '</g>'
@@ -198,15 +226,15 @@ function renderActivityChart(d, opts) {
     const g = e.target.closest('.h-bar-g');
     if (!g) return;
     const lbl = g.getAttribute('data-lbl');
-    const pct = Number(g.getAttribute('data-pct') || 0);
-    const usd = Number(g.getAttribute('data-usd') || 0);
-    const tok = Number(g.getAttribute('data-tok') || 0);
-    const st = Number(g.getAttribute('data-steps') || 0);
+    const index = Number(g.getAttribute('data-index'));
+    const item = list[index];
+    if (!item) return;
     const memStr = g.getAttribute('data-mem') || '';
-    tip.textContent = lbl + ' · ' + fmtPct(pct, usd) +
-      (tok > 0 ? ' · ' + fmtTok(tok) : '') +
-      ' · ' + st + (lang === 'zh' ? ' 轮 (' : ' steps (') + fmtUsd(usd) + ')' +
-      (memStr ? ' · ' + memStr : '');
+    tip.textContent = lbl + ' · ' + fmtPct(pctValues[index], item.usd) +
+      (item.tokens > 0 ? ' · ' + fmtTok(item.tokens) + ' Tokens' : '') +
+      ' · ' + (item.steps || 0) + (lang === 'zh' ? ' 轮 (' : ' steps (') + fmtUsd(item.usd) + ')' +
+      (item.tokens > 0 ? '\\n' + tokenSummary(item) : '') +
+      (memStr ? '\\n' + memStr : '');
     tip.classList.add('show');
   };
   svg.onmouseleave = () => tip.classList.remove('show');
@@ -393,7 +421,7 @@ async function loadMemberDetail(memberId, opts) {
         '</div>' +
       '</div>';
   }
-  const qs = buildBoardQueryParams(false);
+  const qs = buildBoardQueryParams();
   try {
     const res = await fetch('/api/board/member/' + encodeURIComponent(memberId) + '?' + qs.toString(), { headers: viewHeaders(), credentials: 'same-origin', redirect: 'error' });
     if (seq !== detailReqSeq) return;
@@ -533,18 +561,21 @@ async function loadMemberDetail(memberId, opts) {
         '<div class="detail-kv-val mono" title="' + esc(mainVal + (subVal ? ' ' + subVal : '')) + '">' + esc(mainVal) + (subVal ? ' <span>' + esc(subVal) + '</span>' : '') + '</div>' +
       '</div>';
     const fourthTile = (tb.thinkingTokens || 0) > 0
-      ? kvTile(lang === 'zh' ? '思考占比' : 'Thinking', (tb.thinkingShareOfOutPct || 0) + '%', '(' + fmtTok(tb.thinkingTokens) + ')')
+      ? kvTile(lang === 'zh' ? '思考占输出' : 'Thinking / output', (tb.thinkingShareOfOutPct || 0) + '%', '(' + fmtTok(tb.thinkingTokens) + ')')
       : (tb.cacheSavedUsd || 0) > 0
         ? kvTile(lang === 'zh' ? '缓存省约' : 'Cache saved', fmtUsd(tb.cacheSavedUsd), '')
         : kvTile(lang === 'zh' ? '对话轮次' : 'Steps', String(d.periodSteps || 0), lang === 'zh' ? '轮' : 'steps');
     const cacheGrid =
       '<div class="detail-kv-grid">' +
-        kvTile(lang === 'zh' ? '新输入' : 'Input', fmtTok(tb.inputTokens || 0), '(' + fmtUsd(tb.inputUsd || 0) + ')') +
-        kvTile(lang === 'zh' ? '输出' : 'Output', fmtTok(tb.outputTokens || 0), '(' + fmtUsd(tb.outputUsd || 0) + ')') +
-        kvTile(lang === 'zh' ? '缓存读取' : 'Cache read', fmtTok(tb.cacheReadTokens || 0), '(' + fmtUsd(tb.cacheReadUsd || 0) + ')') +
-        fourthTile +
+        '<div class="detail-kv-token-side">' +
+          tokenParts.filter(({ key }) => key !== 'outputTokens').map(({ key, label, cost }) => kvTile(t(label), fmtTok(tb[key]), '(' + fmtUsd(tb[cost]) + ')')).join('') +
+        '</div>' +
+        '<div class="detail-kv-token-output">' +
+          kvTile(t('tokenOutput'), fmtTok(tb.outputTokens), '(' + fmtUsd(tb.outputUsd) + ')') +
+        '</div>' +
+        '<div class="detail-kv-extra">' + fourthTile + '</div>' +
       '</div>';
-    const card1Meta = (tb.totalTokens || 0) > 0
+    const card1Meta = tb.inputTokens || tb.cacheReadTokens
       ? '<span class="detail-col-meta mono" style="color:var(--good)">' + (lang === 'zh' ? '缓存命中 ' : 'Cache ') + (tb.cacheHitPct || 0) + '%</span>'
       : '';
 
@@ -627,7 +658,7 @@ async function loadMemberDetail(memberId, opts) {
       } else {
         rightParts.push(lang === 'zh' ? '当日无消耗' : 'No usage');
       }
-      return left + '<span class="d7-readout-right mono">' + esc(rightParts.join(' · ')) + '</span>';
+      return left + '<span class="d7-readout-right mono" title="' + esc(tokenSummary(x, true)) + '">' + esc(rightParts.join(' · ')) + '</span>';
     };
 
     const avgLinePct = avg7dUsd > 0 && maxD > 0 ? Math.max(4, Math.min(96, Math.round((avg7dUsd / maxD) * 100))) : 0;
@@ -719,7 +750,7 @@ async function loadMemberDetail(memberId, opts) {
             '</div>' +
             '<div class="dev-bot">' +
               '<span class="dev-net mono" title="' + esc(netTxt) + '">' + esc(netTxt) + '</span>' +
-              '<span class="dev-usage mono">' + esc(usageTxt) + '</span>' +
+              '<span class="dev-usage mono" title="' + esc(tokenSummary(dev, true)) + '">' + esc(usageTxt) + '</span>' +
             '</div>' +
             '<div class="dev-sync-line mono">' + esc(dev.usageThroughAt
               ? (lang === 'zh' ? '用量已同步至 ' : 'Synced through ') + new Date(dev.usageThroughAt).toLocaleString()
@@ -742,7 +773,7 @@ async function loadMemberDetail(memberId, opts) {
             : '';
           const c = CURSOR_TIMELINE_COLORS[i % CURSOR_TIMELINE_COLORS.length];
           const w = Math.max(3, Math.min(100, Number(m.sharePct) || 0));
-          return '<div class="detail-model-item" title="' + esc(rTip) + '">' +
+          return '<div class="detail-model-item" title="' + esc([tokenSummary(m, true), rTip].filter(Boolean).join('\\n')) + '">' +
             '<div class="detail-model-head">' +
               '<span class="model-name"><span class="dot" style="width:6px;height:6px;background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + quotaWeightBadge(m.rate, isSubMode) + '</span></span>' +
               '<span class="mono" style="white-space:nowrap;flex-shrink:0"><strong style="color:var(--ink)">' + fmtPct(m.sharePct, m.usd) + '</strong> <span style="color:var(--muted)">(' + fmtUsd(m.usd) + ')</span></span>' +
@@ -1296,7 +1327,12 @@ function renderMemberRows(d, opts) {
       '</div></td>' +
       '<td data-label="' + esc(t('colCap')) + '"><div class="meter-box" data-meter-mid="' + esc(m.id) + '">' + meterBoxInner + '</div></td>' +
       '<td class="c" data-label="' + esc(t('colUsd')) + '"><div class="spend-cell mono" title="' + esc(shareCellTip) + '">' + fmtPct(m.sharePct, m.usedUsd) + '</div><div class="sub-cell mono">' + subParts.map((p) => '<span class="nw">' + esc(p) + '</span>').join('') + '</div></td>' +
-      '<td class="c" data-label="' + esc(t('colTokens')) + '"><div class="mono" style="font-weight:500">' + fmtTok(m.usedTokens) + '</div><div class="sub-cell mono"><span class="nw">' + m.steps + (lang === 'zh' ? ' 轮' : ' steps') + '</span>' + (m.cacheHitPct > 0 ? '<span class="nw">' + m.cacheHitPct + '% ' + (lang === 'zh' ? '缓存' : 'cache') + '</span>' : '') + '</div></td>' +
+      '<td class="c member-tokens" data-label="' + esc(t('colTokens')) + '">' +
+        '<div class="token-total mono" title="' + esc(t('tokenSum')) + '">' + fmtTok(m.usedTokens) + '</div>' +
+        renderTokenSplit(m) +
+        '<div class="sub-cell mono"><span class="nw">' + (m.steps || 0) + (lang === 'zh' ? ' 轮' : ' steps') + '</span>' +
+          (m.inputTokens || m.cacheReadTokens ? '<span class="nw" title="' + esc(t('tokenHitRate')) + '">' + (m.cacheHitPct || 0) + '% ' + (lang === 'zh' ? '命中' : 'hit') + '</span>' : '') +
+        '</div></td>' +
       '<td class="c" data-label="' + esc(t('colMix')) + '"><div class="model-cell-main">' + primaryModel + '</div><div class="sub-cell mono">' + esc(clientSub) + '</div></td>' +
     '</tr>';
     if (isExpanded) {
@@ -1656,6 +1692,7 @@ function renderBoard(d, opts) {
         custom: lang === 'zh' ? customRangeTitle + ' 家庭组总用量' : customRangeTitle + ' usage',
       };
   document.getElementById('heroEyebrow').textContent = periodNames[d.period] || t('heroSpend');
+  document.getElementById('heroTokenSplit').innerHTML = renderTokenSplit(tb);
   const mq = d.masterSubscriptionQuota || null;
   const tokenRateEl = document.getElementById('heroTokenRate');
   const tokenRate = d.tokenSpeedPrediction || {};
@@ -1736,27 +1773,27 @@ function renderBoard(d, opts) {
 
   if (isPoolMode) {
     document.getElementById('heroTotalUsd').textContent = (s.poolUsedPct ?? 0) + '%';
-    document.getElementById('heroCapContext').textContent = lang === 'zh'
-      ? '总池 ' + Number(s.poolTotalCredits || 0).toLocaleString() + ' Credits · 折算参考 ' + fmtUsd(s.totalUsd)
-      : Number(s.poolTotalCredits || 0).toLocaleString() + ' Credits · ref ' + fmtUsd(s.totalUsd);
+    document.getElementById('heroCapContext').textContent = fmtTok(s.totalTokens) + ' Tokens · ' +
+      (lang === 'zh' ? '总池 ' : '') + Number(s.poolTotalCredits || 0).toLocaleString() + ' Credits';
   } else {
     document.getElementById('heroTotalUsd').textContent = fmtTok(s.totalTokens) + ' Tokens';
     const planExtra = Number(d.rules?.monthlyPlanCost || 0) > 0
       ? ' · ' + (lang === 'zh' ? '月费 ' : 'plan ') + fmtMoney(d.rules.monthlyPlanCost, d.rules.monthlyPlanCurrency)
       : '';
-    document.getElementById('heroCapContext').textContent = lang === 'zh'
-      ? (s.totalSteps || 0) + ' 轮 · 参考 ' + fmtUsd(s.totalUsd) + planExtra
-      : (s.totalSteps || 0) + ' steps · ref ' + fmtUsd(s.totalUsd) + planExtra;
+    document.getElementById('heroCapContext').textContent = (s.totalSteps || 0) + (lang === 'zh' ? ' 轮' : ' steps') + planExtra;
   }
 
   const deltaEl = document.getElementById('heroDeltaBadge');
   if (deltaEl) {
     const cmp = d.comparison || {};
-    const dPct = cmp.deltaUsdPct;
+    const dPct = isPoolMode ? cmp.deltaUsdPct : cmp.deltaTokensPct;
+    const canCompare = isPoolMode
+      ? Number(cmp.prevTotalUsd) >= 0.05 && Number(s.totalUsd) > 0
+      : Number(cmp.prevTotalTokens) > 0 && Number(s.totalTokens) > 0;
     const cmpLblMap = lang === 'zh'
       ? { yesterday: '较昨日', prevDay: '较前日', prev7d: '较前7天', prev30d: '较前30天', prevCycle: '较上周期', prevRange: '较上期' }
       : { yesterday: 'vs yest', prevDay: 'vs prev', prev7d: 'vs prev 7d', prev30d: 'vs prev 30d', prevCycle: 'vs prev', prevRange: 'vs prev' };
-    if (dPct !== null && dPct !== undefined && Number(cmp.prevTotalUsd || 0) >= 0.05 && Number(s.totalUsd || 0) > 0) {
+    if (canCompare && Number.isFinite(dPct)) {
       const sign = dPct > 0 ? '↑ +' : dPct < 0 ? '↓ ' : '';
       deltaEl.className = 'delta-badge mono' + (dPct > 5 ? ' up' : dPct < -5 ? ' down' : '');
       deltaEl.textContent = sign + Math.round(dPct) + '% ' + (cmpLblMap[cmp.labelKey] || '');
@@ -1856,15 +1893,33 @@ function renderBoard(d, opts) {
         ? (lang === 'zh' ? '按自定义配额比例核算' : 'Custom percentage split')
         : (lang === 'zh' ? '自动均分 · 每人 ' + equalShareLbl : 'Auto-equal · ' + equalShareLbl + ' each');
 
-  // KPI 3: Cache Hit & Client Split %
+  // API cost estimate and client shares
   syncHostedFilterButtons(tb);
-  document.getElementById('kpiCacheVal').textContent = tb.totalTokens > 0 ? (tb.cacheHitPct || 0) + '%' : '—';
+  const apiCost = document.getElementById('kpiCacheVal');
+  const hasApiUsage = Number(s.totalTokens) > 0 || Number(s.totalUsd) > 0;
+  apiCost.textContent = hasApiUsage ? fmtUsd(s.totalUsd) : '—';
+  apiCost.title = lang === 'zh'
+    ? '按各模型当前参考单价估算未缓存输入、缓存命中输入和输出费用，不含额度分摊倍率。总额与明细分别四舍五入到美分。'
+    : 'Estimated at current rates for new input, cached input and output. Quota weights are excluded. Totals and line items are rounded independently to cents.';
   document.getElementById('kpiClientSplit').textContent = s.totalUsd > 0
     ? sourceParts(tb, 'SharePct').join(' · ')
     : '';
-  document.getElementById('kpiCacheSub').textContent = tb.cacheSavedUsd > 0
-    ? (lang === 'zh' ? '省约参考 ' : 'Saved ref ') + fmtUsd(tb.cacheSavedUsd) + ((tb.thinkingTokens || 0) > 0 ? (lang === 'zh' ? ' · 思考 ' : ' · Think ') + fmtTok(tb.thinkingTokens) : '')
-    : (lang === 'zh' ? 'Input + Cache 复用效率' : 'Prompt cache efficiency');
+  const modelCosts = (d.modelBreakdown || [])
+    .filter((model) => Number(model.usd) > 0 || Number(model.tokens) > 0)
+    .sort((a, b) => Number(b.usd) - Number(a.usd));
+  const topModelCosts = modelCosts.slice(0, 2);
+  const costRows = topModelCosts.map((model) =>
+    '<span class="api-cost-row"><span>' + esc(model.model) + '</span><strong class="mono">' + fmtUsd(model.usd) + '</strong></span>'
+  );
+  if (modelCosts.length > 2) {
+    const otherModelUsd = Number(modelCosts.slice(2).reduce((sum, model) => sum + (Number(model.usd) || 0), 0).toFixed(10));
+    costRows.push(
+      '<span class="api-cost-row"><span>' + esc(lang === 'zh' ? '其他模型' : 'Other models') + '</span><strong class="mono">' + fmtUsd(otherModelUsd) + '</strong></span>'
+    );
+  }
+  document.getElementById('kpiCacheSub').innerHTML = !hasApiUsage
+    ? esc(lang === 'zh' ? '当前窗口暂无用量' : 'No usage in this window')
+    : costRows.length ? '<span class="api-cost-breakdown">' + costRows.join('') + '</span>' : '';
 
   // KPI 4: Master Account Subscription Quota (5h / Weekly live remaining %)
   const k4Title = document.getElementById('kpiMasterTitle');
@@ -2063,7 +2118,7 @@ function renderModelBreakdown(d) {
       const rowTitle = rateStr
         ? (lang === 'zh' ? '生效单价 (每 1M In/Out/Cache)：' : 'Rate per 1M: ') + rateStr
         : '';
-      return '<div title="' + esc(rowTitle) + '">' +
+      return '<div title="' + esc([tokenSummary(m, true), rowTitle].filter(Boolean).join('\\n')) + '">' +
         '<div class="model-row">' +
           '<span class="model-name"><span class="dot" style="background:' + c + '"></span><span class="model-name-text">' + esc(m.model) + (m.isEstimated ? ' <span class="ntag ntag-gray" title="' + esc(estTip) + '">est</span>' : '') + quotaWeightBadge(m.rate, isSubMode) + '</span></span>' +
           '<span class="mono" style="font-size:11.5px;white-space:nowrap;flex-shrink:0"><strong style="color:var(--ink);font-weight:500">' + fmtPct(m.sharePct, m.usd) + '</strong> <span style="color:var(--muted)">(' + fmtUsd(m.usd) + ')</span></span>' +
@@ -2074,32 +2129,24 @@ function renderModelBreakdown(d) {
     }).join('');
   }
 
-  // Token Composition Strip using Cursor Timeline Pastels (#9fc9a2 mint, #9fbbe0 blue, #dfa88f peach)
   const tokEl = document.getElementById('tokenMixBar');
   if (tb.totalTokens > 0) {
-    const inPct = Math.round((tb.inputTokens / tb.totalTokens) * 1000) / 10;
-    const outPct = Math.round((tb.outputTokens / tb.totalTokens) * 1000) / 10;
-    const cachePct = Math.max(0, Math.round((tb.cacheReadTokens / tb.totalTokens) * 1000) / 10);
-    const thinkPart = (tb.thinkingTokens || 0) > 0
-      ? '<span class="legend-item"><span class="dot" style="width:6px;height:6px;background:var(--tl-edit)"></span>Think ' + fmtTok(tb.thinkingTokens) + '</span>'
+    const segments = tokenParts.filter(({ key }) => tb[key] > 0).map(({ key, label, cost, color }) => {
+      const title = t(label) + ' ' + fmtTok(tb[key]) + ' (' + fmtUsd(tb[cost]) + ')';
+      return '<span style="flex:' + Number(tb[key]) + ';background:' + color + '" title="' + esc(title) + '"></span>';
+    }).join('');
+    const hit = tb.inputTokens || tb.cacheReadTokens
+      ? '<span class="mono" style="color:var(--good)" title="' + esc(t('tokenHitRate')) + '">' +
+          (tb.cacheHitPct || 0) + '% ' + esc(lang === 'zh' ? '缓存命中' : 'cache hit') + '</span>'
       : '';
     tokEl.innerHTML =
       '<div class="tok-strip">' +
         '<div class="tok-strip-head">' +
           '<span style="font-weight:500;color:var(--body)">' + esc(lang === 'zh' ? 'Token 构成' : 'Token mix') + '</span>' +
-          '<span class="mono" style="color:var(--good)">' + (tb.cacheHitPct || 0) + '% ' + esc(lang === 'zh' ? '缓存命中' : 'cache hit') + '</span>' +
+          hit +
         '</div>' +
-        '<div class="tok-bar">' +
-          (tb.cacheReadTokens > 0 ? '<span style="width:' + Math.max(1, cachePct) + '%;background:var(--tl-grep)" title="Cache Read ' + fmtTok(tb.cacheReadTokens) + ' (' + fmtUsd(tb.cacheReadUsd) + ')"></span>' : '') +
-          (tb.inputTokens > 0 ? '<span style="width:' + Math.max(1, inPct) + '%;background:var(--tl-read)" title="Input ' + fmtTok(tb.inputTokens) + ' (' + fmtUsd(tb.inputUsd) + ')"></span>' : '') +
-          (tb.outputTokens > 0 ? '<span style="width:' + Math.max(1, outPct) + '%;background:var(--tl-thinking)" title="Output ' + fmtTok(tb.outputTokens) + ' (' + fmtUsd(tb.outputUsd) + ')"></span>' : '') +
-        '</div>' +
-        '<div class="tok-legend mono">' +
-          '<span class="legend-item"><span class="dot" style="width:6px;height:6px;background:var(--tl-grep)"></span>Cache ' + fmtTok(tb.cacheReadTokens) + '</span>' +
-          '<span class="legend-item"><span class="dot" style="width:6px;height:6px;background:var(--tl-read)"></span>In ' + fmtTok(tb.inputTokens) + '</span>' +
-          '<span class="legend-item"><span class="dot" style="width:6px;height:6px;background:var(--tl-thinking)"></span>Out ' + fmtTok(tb.outputTokens) + '</span>' +
-          thinkPart +
-        '</div>' +
+        '<div class="tok-bar">' + segments + '</div>' +
+        renderTokenSplit(tb) +
       '</div>';
   } else {
     tokEl.innerHTML = '';

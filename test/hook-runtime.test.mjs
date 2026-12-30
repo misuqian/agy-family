@@ -125,6 +125,13 @@ test('local usage delta can force a report before the five-minute interval', asy
     });
     assert.equal(forced.started, true);
     assert.equal(forced.thresholdReached, true);
+    const next = localUsd => triggerHookReport({
+      home, cliPath: '/tmp/agy-family.mjs', now: 3_000, localUsd, quotaBase: 1, spawnFn: () => fakeChild(),
+    });
+    assert.equal((await next(11.0199999)).started, false);
+    const exact = await next(11.02);
+    assert.equal(exact.usageDelta, 0.01);
+    assert.equal(exact.thresholdReached, true);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -115,7 +115,7 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       <div class="kpi-sub mono" id="kpiMasterSub"></div>
     </button>
 
-    <div class="kpi-card">
+    <div class="kpi-card" id="tokenUsageCard">
       <div class="kpi-head">
         <span id="heroEyebrow" data-i18n="heroSpend">今日家庭组总用量</span>
         <span class="mono" id="heroPacingReset" style="color:var(--muted)"></span>
@@ -124,11 +124,12 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
         <div class="kpi-val" id="heroTotalUsd">0 Tokens</div>
         <span class="delta-badge mono" id="heroDeltaBadge" style="display:none"></span>
       </div>
+      <div id="heroTokenSplit"></div>
       <div class="kpi-sub mono" id="heroTokenRate"></div>
       <div class="kpi-sub mono" id="heroCapContext"></div>
     </div>
 
-    <div class="kpi-card">
+    <div class="kpi-card" id="quotaStatusCard">
       <div class="kpi-head">
         <span data-i18n="kpiQuota">配额状态</span>
         <span class="mono" id="kpiSeatsBadge">0 / 6</span>
@@ -137,9 +138,9 @@ export function renderBodyMarkup({ safeTitle, faviconSvg }) {
       <div class="kpi-sub" id="kpiQuotaSub"></div>
     </div>
 
-    <div class="kpi-card">
+    <div class="kpi-card" id="apiEstimateCard">
       <div class="kpi-head">
-        <span data-i18n="kpiCache">缓存命中与端侧</span>
+        <span data-i18n="kpiCache">API 估算价格</span>
         <span class="mono" id="kpiClientSplit"></span>
       </div>
       <div class="kpi-val-row">

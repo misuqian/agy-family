@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic as writeCoreJsonAtomic } from '../../core/src/fs-json.mjs';
 import {
   bucketFingerprint, bucketKey, decodeInviteInput, fetchMemberIdentity, getOrCreateSharedDeviceId,
-  listMasterConfigs, normalizeSha256Hex, pruneQuotaCacheAccounts, pushSyncPayload, sameBoardUrl, toHourBucketMs,
+  listMasterConfigs, matchesBucketFingerprint, normalizeSha256Hex, pruneQuotaCacheAccounts, pushSyncPayload, sameBoardUrl, toHourBucketMs,
 } from '../../core/src/index.mjs';
 
 import { captureUnconfirmed, pruneReplayRecords, reconcileReplayTotals } from './replay-totals.mjs';
@@ -1008,7 +1008,7 @@ function prepareUsageJournal({ cfg, payload, attributedHashes, scan, home, asser
           previous.syncedAt <= last.versionBlockedAt && Array.isArray(previous.buckets)) {
         const ack = readJsonSafe(path) || {};
         for (const bucket of previous.buckets) {
-          if (ack[bucketKey(bucket)] !== bucketFingerprint(bucket)) pending.set(bucketKey(bucket), bucket);
+          if (!matchesBucketFingerprint(ack[bucketKey(bucket)], bucketFingerprint(bucket))) pending.set(bucketKey(bucket), bucket);
         }
       }
     }
@@ -1063,7 +1063,7 @@ export async function stageLocalTurnSnapshot({ cfg, home, payload, scan, attribu
     if (current.expectedEmailHash !== binding || (current.familyStartAt || 0) !== (cfg.familyStartAt || 0) ||
         (current.usageSince || 0) !== (cfg.usageSince || 0) || !!current.trustHostedSources !== !!cfg.trustHostedSources) return 0;
     const synced = readJsonSafe(join(dir, 'synced-hashes.json')) || {};
-    const buckets = payload.buckets.filter(b => synced[bucketKey(b)] !== bucketFingerprint(b));
+    const buckets = payload.buckets.filter(b => !matchesBucketFingerprint(synced[bucketKey(b)], bucketFingerprint(b)));
     const { pending, bases, saveBasis } = prepareUsageJournal({
       cfg, payload: { ...payload, buckets }, attributedHashes, scan, home,
     });

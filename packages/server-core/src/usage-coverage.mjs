@@ -1,5 +1,6 @@
 // Each percentage belongs to its own provider reset window. Keep its last change
 // so another device can catch up without chasing identical quota observations.
+import { roundUsd, UsdSum } from '../../core/src/pricing.mjs';
 import { quotaWindowProblem } from '../../core/src/quota-windows.mjs';
 import { ARCHIVED_DEVICE_ID } from './http-utils.mjs';
 
@@ -205,7 +206,7 @@ export async function recordCoveredWatermarks(db, board, { skipPools = null, cha
     const resetAt = w.resetAt ? Number(w.resetAt) : null;
     // A resetless 100% idle reading uses a 7-day rolling bucket window in `assessQuotaWindows`;
     // never persist last week's rolling spend as `covered_usd` on a fresh 100% watermark.
-    const rawUsd = Math.max(0, Math.round((Number(w.usd) || 0) * 10_000) / 10_000);
+    const rawUsd = Math.max(0, roundUsd(w.usd));
     const usd = resetAt == null && pct >= 99.5 ? 0 : rawUsd;
     if (!Number.isFinite(pct) || !Number.isFinite(obsAt) || obsAt <= 0) continue;
     // Never overwrite `covered_usd` for an already-recorded `covered_at` (prevents post-observation
@@ -308,9 +309,9 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
     const evidenceStart = prevAt > 0 ? Math.floor(prevAt / HOUR) * HOUR : cycleStartMs;
     // Shares are per pool family (`gemini` / `thirdParty`), so a member disabled in one pool still counts in the other.
     const poolQuotas = quotasByPool?.[family] || quotasMap;
-    const usage = new Map();
+    const sums = new Map();
     const cycleDevicesByMember = new Map();
-    let usd = 0, displayUsd = 0, tokens = 0, steps = 0, matchingActivity = false;
+    let tokens = 0, steps = 0, matchingActivity = false;
     for (const b of buckets) {
       if (!byMember.has(b.member_id) || b.bucket_hour_ms < cycleStartMs || b.bucket_hour_ms > Math.min(observedAt, now)) continue;
       if (b.device_id && b.device_id !== ARCHIVED_DEVICE_ID) {
@@ -329,10 +330,14 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
       const rawDisp = typeof displayCostOf === 'function' ? Number(displayCostOf(b)) : u;
       const du = Number.isFinite(rawDisp) && rawDisp > 0 ? rawDisp : 0;
       if (!u && !du && !t && !s) continue;
-      const member = usage.get(b.member_id) || { usd: 0, displayUsd: 0, tokens: 0, steps: 0 };
-      member.usd += u; member.displayUsd += du; member.tokens += t; member.steps += s;
-      usage.set(b.member_id, member);
-      usd += u; displayUsd += du; tokens += t; steps += s;
+      const member = sums.get(b.member_id) || { weight: new UsdSum(), display: new UsdSum(), tokens: 0, steps: 0 };
+      member.weight.add(u);
+      member.display.add(du);
+      member.tokens += t;
+      member.steps += s;
+      sums.set(b.member_id, member);
+      tokens += t;
+      steps += s;
       // Buckets finalized in the same hour as `previous_at` (with `updated_at <= previous_at`) predated the drop;
       // only strictly later hours or buckets updated after `previous_at` count as matching activity (#29).
       const hasFreshUpdate =
@@ -341,6 +346,14 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
         (b.bucket_hour_ms === evidenceStart &&
           (b.updated_at == null || !Number.isFinite(Number(b.updated_at)) || Number(b.updated_at) > prevAt));
       if (hasFreshUpdate) matchingActivity = true;
+    }
+    const usage = new Map();
+    const weight = new UsdSum();
+    const display = new UsdSum();
+    for (const [id, member] of sums) {
+      weight.add(member.weight.raw);
+      display.add(member.display.raw);
+      usage.set(id, { usd: member.weight.raw, displayUsd: member.display.raw, tokens: member.tokens, steps: member.steps });
     }
     let coveredMembers = 0;
     let expectedMembers = 0;
@@ -381,8 +394,8 @@ export function assessQuotaWindows({ quota, changes, devices, members, buckets, 
       coveredPct, coveredAt, coveredUsd,
       uncoveredMemberIds: reason === 'coverage' ? uncoveredMemberIds : [],
       uncoveredMembers: reason === 'coverage' ? uncoveredMembers : [],
-      usd: Math.round(usd * 10_000) / 10_000, displayUsd: Math.round(displayUsd * 10_000) / 10_000, tokens, steps,
-      status: reason ? 'pending' : 'ready', reason }, totals: { usd, displayUsd, tokens, steps }, usage };
+      usd: weight.total, displayUsd: display.total, tokens, steps,
+      status: reason ? 'pending' : 'ready', reason }, totals: { usd: weight.raw, displayUsd: display.raw, tokens, steps }, usage };
   }
   return out;
 }

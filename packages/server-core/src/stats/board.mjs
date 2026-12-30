@@ -1,6 +1,6 @@
 // Family board aggregation, member drill-down payloads, offline member alerts, and CSV export.
 
-import { estimateCacheSavedUsd, isKnownModelRate } from '../../../core/src/pricing.mjs';
+import { estimateCacheSavedUsd, isKnownModelRate, UsdSum } from '../../../core/src/pricing.mjs';
 import { normalizeModelName } from '../../../core/src/protobuf.mjs';
 import { normalizeUsageSource, USAGE_SOURCES } from '../../../core/src/usage-sources.mjs';
 import { safeVersion } from '../../../core/src/version-recovery.mjs';
@@ -71,8 +71,67 @@ export function evaluateMemberPresence(lastSeenAt, { now = Date.now(), settings 
   return { presence: 'offline', online: false, idle: false, offline: true, onlineWindowMs };
 }
 
+// Sum the same cost components for the family, each member and their detail view.
+class UsageCosts {
+  amount = new UsdSum();
+  input = new UsdSum();
+  output = new UsdSum();
+  cacheRead = new UsdSum();
+  cacheSaved = new UsdSum();
+
+  add(parts, savedUsd) {
+    this.amount.add(parts.usd);
+    this.input.add(parts.inputUsd);
+    this.output.add(parts.outputUsd);
+    this.cacheRead.add(parts.cacheReadUsd);
+    this.cacheSaved.add(savedUsd);
+  }
+
+  breakdown() {
+    return {
+      inputUsd: this.input.total,
+      outputUsd: this.output.total,
+      cacheReadUsd: this.cacheRead.total,
+      cacheSavedUsd: this.cacheSaved.total,
+    };
+  }
+}
+
 function emptySourceTotals() {
-  return Object.fromEntries(USAGE_SOURCES.map((source) => [source + 'Usd', 0]));
+  return Object.fromEntries(USAGE_SOURCES.map((source) => [source + 'Usd', new UsdSum()]));
+}
+
+function emptyTokenCounts() {
+  return { tokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+}
+
+// Cached input is separate from new input. Thinking is already part of output.
+function addTokenCounts(target, input, output, cached) {
+  target.inputTokens += input;
+  target.outputTokens += output;
+  target.cacheReadTokens += cached;
+  target.tokens += input + output + cached;
+}
+
+function addModelUsage(models, model, parts, input, output, cached, thinking, steps) {
+  let row = models.get(model);
+  if (!row) {
+    const { isEstimated, ...rate } = parts.rate;
+    row = { model, ...emptyTokenCounts(), thinkingTokens: 0, steps: 0, usd: new UsdSum(), isEstimated, rate };
+    models.set(model, row);
+  }
+  addTokenCounts(row, input, output, cached);
+  row.thinkingTokens += thinking;
+  row.steps += steps;
+  row.usd.add(parts.usd);
+}
+
+function finalizeModelBreakdown(models, totalUsd) {
+  return Array.from(models.values(), m => ({
+    ...m,
+    usd: m.usd.total,
+    sharePct: totalUsd > 0 ? roundPct((m.usd.total / totalUsd) * 100) : 0,
+  })).sort((a, b) => b.usd - a.usd);
 }
 
 function buildActiveVersionBlockedKeysFromRows(rows, effectiveMin) {
@@ -100,12 +159,20 @@ function isVersionBlockedEventActive(ev, activeKeys) {
   return false;
 }
 
-function sourceBreakdown(totals, pctSuffix = 'Pct') {
-  const total = Object.values(totals).reduce((sum, usd) => sum + usd, 0);
+function sourceAmounts(totals) {
   const result = {};
   for (const source of USAGE_SOURCES) {
-    const usd = totals[source + 'Usd'];
-    result[source + 'Usd'] = roundUsd(usd);
+    const key = source + 'Usd';
+    if (key in totals) result[key] = totals[key].total;
+  }
+  return result;
+}
+
+function sourceBreakdown(totals, pctSuffix = 'Pct') {
+  const result = sourceAmounts(totals);
+  const total = Object.values(result).reduce((sum, usd) => sum + usd, 0);
+  for (const source of USAGE_SOURCES) {
+    const usd = result[source + 'Usd'];
     result[source + pctSuffix] = total ? roundPct(100 * usd / total) : 0;
   }
   return result;
@@ -278,15 +345,12 @@ export async function buildBoardPayload(
       id: m.id,
       name: m.name,
       color: m.color || '#2383e2',
-      usedUsd: 0,
-      inputUsd: 0,
-      outputUsd: 0,
-      cacheReadUsd: 0,
+      costs: new UsageCosts(),
+      liveToday: new UsdSum(),
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
       thinkingTokens: 0,
-      cacheSavedUsd: 0,
       usedTokens: 0,
       steps: 0,
       devices: new Set(),
@@ -305,7 +369,7 @@ export async function buildBoardPayload(
     ? win.startMs : curHour - 23 * HOUR_MS;
   for (let i = 0; i < 24; i++) {
     const hourMs = firstHour + i * HOUR_MS;
-    hourlyMap.set(hourMs, { hourMs, usd: 0, tokens: 0, outputTokens: 0, cacheReadTokens: 0, steps: 0, _members: new Map() });
+    hourlyMap.set(hourMs, { hourMs, usd: new UsdSum(), ...emptyTokenCounts(), steps: 0, _members: new Map() });
   }
 
   // Build daily trend slots
@@ -317,8 +381,8 @@ export async function buildBoardPayload(
     dailyTrendMap.set(dayUtc, {
       dayStartMs: dayUtc,
       label,
-      usd: 0,
-      tokens: 0,
+      usd: new UsdSum(),
+      ...emptyTokenCounts(),
       steps: 0,
       ...emptySourceTotals(),
       _members: new Map(),
@@ -326,20 +390,16 @@ export async function buildBoardPayload(
   }
 
   const globalModels = new Map();
-  let totalUsd = 0;
-  let totalInputUsd = 0;
-  let totalOutputUsd = 0;
-  let totalCacheReadUsd = 0;
+  const costs = new UsageCosts();
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalCacheReadTokens = 0;
   let totalThinkingTokens = 0;
-  let totalCacheSavedUsd = 0;
   let totalTokens = 0;
   let totalSteps = 0;
   const sourceTotals = emptySourceTotals();
-  let cycleUsedUsd = 0;
-  let prevTotalUsd = 0;
+  const cycleCost = new UsdSum();
+  const previousCost = new UsdSum();
   let prevTotalTokens = 0;
 
   const rateLookupOpts = {
@@ -354,17 +414,16 @@ export async function buildBoardPayload(
       id: memberObj.id,
       name: memberObj.name,
       color: memberObj.color,
-      usd: 0,
+      usd: new UsdSum(),
       tokens: 0,
     };
-    prev.usd = roundUsd(prev.usd + usd);
+    prev.usd.add(usd);
     prev.tokens += tok;
     slot._members.set(memberObj.id, prev);
   };
 
   const bucketsByMember = new Map();
-  let liveTodayTotalUsd = 0;
-  const liveTodayUsdByMember = new Map();
+  const liveTodayCost = new UsdSum();
 
   for (const b of buckets || []) {
     const memberObj = byMember.get(b.member_id) || null;
@@ -377,8 +436,8 @@ export async function buildBoardPayload(
       mBuckets.push(b);
       if (b.bucket_hour_ms >= todayStartMs && b.bucket_hour_ms <= now) {
         const liveUsd = computeBucketUsdServer(b, settings);
-        liveTodayTotalUsd += liveUsd;
-        liveTodayUsdByMember.set(b.member_id, (liveTodayUsdByMember.get(b.member_id) || 0) + liveUsd);
+        liveTodayCost.add(liveUsd);
+        memberObj.liveToday.add(liveUsd);
       }
     }
 
@@ -406,33 +465,31 @@ export async function buildBoardPayload(
 
     if (inHourly && memberObj) {
       const slot = hourlyMap.get(hourKey);
-      slot.usd = roundUsd(slot.usd + usd);
-      slot.tokens += tok;
-      slot.outputTokens += out;
-      slot.cacheReadTokens += cached;
+      slot.usd.add(usd);
+      addTokenCounts(slot, inp, out, cached);
       slot.steps += steps;
       addSlotMember(slot, memberObj, usd, tok);
     }
 
-    if (b.bucket_hour_ms >= trendStartMs && b.bucket_hour_ms <= trendEndMs) {
+    if (inTrend && memberObj) {
       const dayIdx = Math.floor((b.bucket_hour_ms - trendStartMs) / DAY_MS);
       const dayKey = trendStartMs + dayIdx * DAY_MS;
       const dSlot = dailyTrendMap.get(dayKey);
       if (dSlot) {
-        dSlot.usd = roundUsd(dSlot.usd + usd);
-        dSlot.tokens += tok;
+        dSlot.usd.add(usd);
+        addTokenCounts(dSlot, inp, out, cached);
         dSlot.steps += steps;
-        dSlot[src + 'Usd'] = roundUsd(dSlot[src + 'Usd'] + usd);
+        dSlot[src + 'Usd'].add(usd);
         addSlotMember(dSlot, memberObj, usd, tok);
       }
     }
 
     if (b.bucket_hour_ms >= cycleInfo.cycleStartMs && memberObj) {
-      cycleUsedUsd += usd;
+      cycleCost.add(usd);
     }
 
     if (b.bucket_hour_ms >= prevStartMs && b.bucket_hour_ms <= prevEndMs && memberObj) {
-      prevTotalUsd += usd;
+      previousCost.add(usd);
       prevTotalTokens += tok;
     }
 
@@ -440,64 +497,29 @@ export async function buildBoardPayload(
 
     if (!memberObj) continue;
 
-    memberObj.usedUsd += usd;
-    memberObj.inputUsd += parts.inputUsd;
-    memberObj.outputUsd += parts.outputUsd;
-    memberObj.cacheReadUsd += parts.cacheReadUsd;
+    memberObj.costs.add(parts, savedUsd);
     memberObj.inputTokens += inp;
     memberObj.outputTokens += out;
     memberObj.cacheReadTokens += cached;
     memberObj.thinkingTokens += thinking;
-    memberObj.cacheSavedUsd += savedUsd;
     memberObj.usedTokens += tok;
     memberObj.steps += steps;
     const retiredSet = retiredDevicesByMember.get(b.member_id);
     if (b.device_id && b.device_id !== ARCHIVED_DEVICE_ID && (!retiredSet || !retiredSet.has(b.device_id))) {
       memberObj.devices.add(b.device_id);
     }
-    memberObj.sources[src + 'Usd'] += usd;
-    sourceTotals[src + 'Usd'] += usd;
+    memberObj.sources[src + 'Usd'].add(usd);
+    sourceTotals[src + 'Usd'].add(usd);
 
-    memberObj.models.set(modName, roundUsd((memberObj.models.get(modName) || 0) + usd));
-    const gm = globalModels.get(modName) || {
-      model: modName,
-      usd: 0,
-      tokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      thinkingTokens: 0,
-      steps: 0,
-      isEstimated: !isKnownModelRate(modName, rateLookupOpts),
-      rate: parts.rate
-        ? {
-            input: parts.rate.input,
-            output: parts.rate.output,
-            cacheRead: parts.rate.cacheRead,
-            source: parts.rate.source,
-            quotaMultiplier: parts.rate.quotaMultiplier,
-            quotaMultiplierSource: parts.rate.quotaMultiplierSource,
-          }
-        : null,
-    };
-    gm.usd = roundUsd(gm.usd + usd);
-    gm.tokens += tok;
-    gm.inputTokens += inp;
-    gm.outputTokens += out;
-    gm.cacheReadTokens += cached;
-    gm.thinkingTokens += thinking;
-    gm.steps += steps;
-    globalModels.set(modName, gm);
+    if (!memberObj.models.has(modName)) memberObj.models.set(modName, new UsdSum());
+    memberObj.models.get(modName).add(usd);
+    addModelUsage(globalModels, modName, parts, inp, out, cached, thinking, steps);
 
-    totalUsd += usd;
-    totalInputUsd += parts.inputUsd;
-    totalOutputUsd += parts.outputUsd;
-    totalCacheReadUsd += parts.cacheReadUsd;
+    costs.add(parts, savedUsd);
     totalInputTokens += inp;
     totalOutputTokens += out;
     totalCacheReadTokens += cached;
     totalThinkingTokens += thinking;
-    totalCacheSavedUsd += savedUsd;
     totalTokens += tok;
     totalSteps += steps;
   }
@@ -512,10 +534,9 @@ export async function buildBoardPayload(
     integrityByMember.set(ev.member_id, (integrityByMember.get(ev.member_id) || 0) + 1);
   }
 
-  totalUsd = roundUsd(totalUsd);
-  liveTodayTotalUsd = roundUsd(liveTodayTotalUsd);
-  cycleUsedUsd = roundUsd(cycleUsedUsd);
-  totalCacheSavedUsd = roundUsd(totalCacheSavedUsd);
+  const totalUsd = costs.amount.total;
+  const liveTodayTotalUsd = liveTodayCost.total;
+  const cycleUsedUsd = cycleCost.total;
   const onlineWindowMs = resolveOnlineWindowMs(settings);
   const onlineWindowMinutes = Math.max(1, Math.round(onlineWindowMs / 60_000));
   const monthlyPlanCost = Math.max(0, Number(settings.monthlyPlanCost) || 0);
@@ -550,7 +571,7 @@ export async function buildBoardPayload(
 
   const members = (membersRaw || []).map((raw) => {
     const agg = byMember.get(raw.id);
-    const usedUsd = roundUsd(agg.usedUsd);
+    const usedUsd = agg.costs.amount.total;
     const capUsd = resolveMemberCap(raw, win.period, settings);
     const capEval = evaluateCapStatus(usedUsd, capUsd, settings.warnPct);
     const liveCaps = computeMemberCapsFromBuckets(bucketsByMember.get(raw.id) || [], raw, settings, now);
@@ -569,7 +590,7 @@ export async function buildBoardPayload(
       win.period === 'today' && sourceFilter === 'all'
         ? qEval
         : evaluateQuotaProgress({
-            usedUsd: roundUsd(liveTodayUsdByMember.get(raw.id) || 0),
+            usedUsd: agg.liveToday.total,
             totalUsd: liveTodayTotalUsd,
             quotaPct: qAlloc.quotaPct,
             memberCount: activeMemberCount,
@@ -605,10 +626,10 @@ export async function buildBoardPayload(
     const cacheHitPct = cacheDenom > 0 ? Math.round((agg.cacheReadTokens / cacheDenom) * 1000) / 10 : 0;
     const estPlanSplit = monthlyPlanCost > 0 && totalUsd > 0 ? Math.round((monthlyPlanCost * (usedUsd / totalUsd)) * 100) / 100 : 0;
     const topModels = Array.from(agg.models.entries())
-      .map(([model, usd]) => ({
+      .map(([model, cost]) => ({
         model,
-        usd,
-        sharePct: usedUsd > 0 ? roundPct((usd / usedUsd) * 100) : 0,
+        usd: cost.total,
+        sharePct: usedUsd > 0 ? roundPct((cost.total / usedUsd) * 100) : 0,
         isEstimated: !isKnownModelRate(model, rateLookupOpts),
       }))
       .sort((a, b) => b.usd - a.usd)
@@ -640,16 +661,13 @@ export async function buildBoardPayload(
       role: raw.role === 'manager' ? 'manager' : 'member',
       color: raw.color || '#2383e2',
       usedUsd,
-      inputUsd: roundUsd(agg.inputUsd),
-      outputUsd: roundUsd(agg.outputUsd),
-      cacheReadUsd: roundUsd(agg.cacheReadUsd),
+      ...agg.costs.breakdown(),
       usedTokens: agg.usedTokens,
       inputTokens: agg.inputTokens,
       outputTokens: agg.outputTokens,
       cacheReadTokens: agg.cacheReadTokens,
       thinkingTokens: agg.thinkingTokens,
       cacheHitPct,
-      cacheSavedUsd: roundUsd(agg.cacheSavedUsd),
       estPlanSplit,
       steps: agg.steps,
       quotaPct: roundQuotaDisplayPct(effectiveQuotaPct),
@@ -719,18 +737,13 @@ export async function buildBoardPayload(
   const activeUsedCount = members.filter((m) => m.usedUsd > 0).length;
   const isLowSampleRelative = quotaMode === 'relative' && (totalUsd < 5.0 || activeUsedCount <= 1);
 
-  const modelBreakdown = Array.from(globalModels.values())
-    .map((m) => ({
-      ...m,
-      sharePct: totalUsd > 0 ? Math.round((m.usd / totalUsd) * 1000) / 10 : 0,
-    }))
-    .sort((a, b) => b.usd - a.usd);
+  const modelBreakdown = finalizeModelBreakdown(globalModels, totalUsd);
 
   const globalCacheDenom = totalInputTokens + totalCacheReadTokens;
   const globalCacheHitPct = globalCacheDenom > 0 ? Math.round((totalCacheReadTokens / globalCacheDenom) * 1000) / 10 : 0;
   const thinkingShareOfOutPct = totalOutputTokens > 0 ? roundPct((totalThinkingTokens / totalOutputTokens) * 100) : 0;
 
-  prevTotalUsd = roundUsd(prevTotalUsd);
+  const prevTotalUsd = previousCost.total;
   const deltaUsdPct = prevTotalUsd > 0 ? roundPct(((totalUsd - prevTotalUsd) / prevTotalUsd) * 100) : null;
   const deltaTokensPct = prevTotalTokens > 0 ? roundPct(((totalTokens - prevTotalTokens) / prevTotalTokens) * 100) : null;
 
@@ -774,9 +787,10 @@ export async function buildBoardPayload(
       : null;
 
   const finalizeSlotMembers = (slot) => {
-    const byMem = Array.from(slot._members.values()).sort((a, b) => b.usd - a.usd || b.tokens - a.tokens);
     const { _members, ...rest } = slot;
-    return { ...rest, byMember: byMem };
+    const byMember = Array.from(_members.values(), m => ({ ...m, usd: m.usd.total }))
+      .sort((a, b) => b.usd - a.usd || b.tokens - a.tokens);
+    return { ...rest, ...sourceAmounts(slot), usd: slot.usd.total, byMember };
   };
 
   const hourlyList = Array.from(hourlyMap.values()).map(finalizeSlotMembers);
@@ -907,12 +921,9 @@ export async function buildBoardPayload(
       cacheReadTokens: totalCacheReadTokens,
       thinkingTokens: totalThinkingTokens,
       thinkingShareOfOutPct,
-      inputUsd: roundUsd(totalInputUsd),
-      outputUsd: roundUsd(totalOutputUsd),
-      cacheReadUsd: roundUsd(totalCacheReadUsd),
+      ...costs.breakdown(),
       totalTokens,
       cacheHitPct: globalCacheHitPct,
-      cacheSavedUsd: totalCacheSavedUsd,
       ...sourceBreakdown(sourceTotals, 'SharePct'),
     },
     tokenSpeedPrediction,
@@ -991,7 +1002,7 @@ export async function checkOfflineMembersAndAlert(
 export async function buildMemberDetailPayload(
   db,
   memberId,
-  { period = 'today', from = '', to = '', envDefaults = {}, now = Date.now(), preloadedSettings = null } = {},
+  { period = 'today', from = '', to = '', source = 'all', envDefaults = {}, now = Date.now(), preloadedSettings = null } = {},
 ) {
   const member = await db.get(
     'SELECT id, name, role, color, quota_pct, quota_pct_gemini, quota_pct_3p, expected_email_hash, email_hint, email_address, last_account_status, daily_cap_usd, weekly_cap_usd, cycle_cap_usd, active, created_at, last_seen_at, last_client_kind, last_client_version, lock_mode, lock_reason, lock_until, locked_at FROM members WHERE id = ? AND active = 1',
@@ -1076,38 +1087,38 @@ export async function buildMemberDetailPayload(
   const poolTotalCredits = masterSubscriptionQuota.configured ? 0 : Math.max(0, Number(settings.poolTotalCredits) || 0);
   const creditsPerUsd = Math.max(1, Number(settings.creditsPerUsd) || 100);
 
+  // Filter the displayed window, models and charts only. Locks, caps and
+  // weekly allocations always use all of the member's reported sources.
+  const sourceFilter = USAGE_SOURCES.includes(source) ? source : 'all';
+  const matchesSource = row => sourceFilter === 'all' || normalizeUsageSource(row.source) === sourceFilter;
   const memberAllRows = groupRows.filter((r) => r.member_id === member.id);
   const caps = computeMemberCapsFromBuckets(memberAllRows, member, settings, now);
 
   // Compute group totals across today / 7d / cycle + selected window for percentage share comparison
   const activeIdSet = new Set((activeMembers || []).map((m) => m.id));
-  let groupTodayUsd = 0;
-  let groupWeeklyUsd = 0;
-  let groupCycleUsd = 0;
-  let groupPeriodUsd = 0;
+  const groupToday = new UsdSum();
+  const groupWeekly = new UsdSum();
+  const groupCycle = new UsdSum();
+  const groupPeriod = new UsdSum();
   for (const gr of groupRows || []) {
     if (!activeIdSet.has(gr.member_id)) continue;
     const u = computeBucketUsdServer(gr, settings);
-    if (gr.bucket_hour_ms >= todayWin.startMs) groupTodayUsd += u;
-    if (gr.bucket_hour_ms >= weeklyWin.startMs) groupWeeklyUsd += u;
-    if (gr.bucket_hour_ms >= cycleWin.startMs) groupCycleUsd += u;
-    if (gr.bucket_hour_ms >= win.startMs && gr.bucket_hour_ms <= win.endMs) groupPeriodUsd += u;
+    if (gr.bucket_hour_ms >= todayWin.startMs) groupToday.add(u);
+    if (gr.bucket_hour_ms >= weeklyWin.startMs) groupWeekly.add(u);
+    if (gr.bucket_hour_ms >= cycleWin.startMs) groupCycle.add(u);
+    if (gr.bucket_hour_ms >= win.startMs && gr.bucket_hour_ms <= win.endMs && matchesSource(gr)) groupPeriod.add(u);
   }
-  groupTodayUsd = roundUsd(groupTodayUsd);
-  groupWeeklyUsd = roundUsd(groupWeeklyUsd);
-  groupCycleUsd = roundUsd(groupCycleUsd);
-  groupPeriodUsd = roundUsd(groupPeriodUsd);
 
   const offsetMs = (Number(settings.timezoneOffsetMin) || 0) * 60 * 1000;
   const sevenDaysStart = weeklyWin.startMs;
   const queryStart = Math.max(familyStartAtMs || 0, Math.min(win.startMs, sevenDaysStart, now - 24 * HOUR_MS));
-  const rows = memberAllRows.filter((r) => r.bucket_hour_ms >= queryStart && r.bucket_hour_ms <= latestGroupWin);
+  const rows = memberAllRows.filter((r) => r.bucket_hour_ms >= queryStart && r.bucket_hour_ms <= latestGroupWin && matchesSource(r));
 
   const curHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const hourlyMap = new Map();
   for (let i = 23; i >= 0; i--) {
     const h = curHour - i * HOUR_MS;
-    hourlyMap.set(h, { hourMs: h, usd: 0, tokens: 0, steps: 0 });
+    hourlyMap.set(h, { hourMs: h, usd: new UsdSum(), ...emptyTokenCounts(), steps: 0 });
   }
 
   const dailyMap = new Map();
@@ -1115,21 +1126,17 @@ export async function buildMemberDetailPayload(
     const dayUtc = sevenDaysStart + (6 - i) * DAY_MS;
     const localD = new Date(dayUtc + offsetMs);
     const label = `${String(localD.getUTCMonth() + 1).padStart(2, '0')}-${String(localD.getUTCDate()).padStart(2, '0')}`;
-    dailyMap.set(dayUtc, { dayStartMs: dayUtc, label, usd: 0, tokens: 0, steps: 0 });
+    dailyMap.set(dayUtc, { dayStartMs: dayUtc, label, usd: new UsdSum(), ...emptyTokenCounts(), steps: 0 });
   }
 
   const models = new Map();
   const deviceMap = new Map();
   const sources = emptySourceTotals();
-  let periodUsd = 0;
-  let periodInputUsd = 0;
-  let periodOutputUsd = 0;
-  let periodCacheReadUsd = 0;
+  const costs = new UsageCosts();
   let periodInputTokens = 0;
   let periodOutputTokens = 0;
   let periodCacheReadTokens = 0;
   let periodThinkingTokens = 0;
-  let periodCacheSavedUsd = 0;
   let periodTokens = 0;
   let periodSteps = 0;
 
@@ -1160,8 +1167,8 @@ export async function buildMemberDetailPayload(
     const hourKey = Math.floor(b.bucket_hour_ms / HOUR_MS) * HOUR_MS;
     if (hourlyMap.has(hourKey)) {
       const slot = hourlyMap.get(hourKey);
-      slot.usd = roundUsd(slot.usd + usd);
-      slot.tokens += tok;
+      slot.usd.add(usd);
+      addTokenCounts(slot, inp, out, cached);
       slot.steps += steps;
     }
 
@@ -1170,82 +1177,46 @@ export async function buildMemberDetailPayload(
       const dayKey = sevenDaysStart + dayIdx * DAY_MS;
       if (dailyMap.has(dayKey)) {
         const dSlot = dailyMap.get(dayKey);
-        dSlot.usd = roundUsd(dSlot.usd + usd);
-        dSlot.tokens += tok;
+        dSlot.usd.add(usd);
+        addTokenCounts(dSlot, inp, out, cached);
         dSlot.steps += steps;
       }
     }
 
     if (b.bucket_hour_ms < win.startMs || b.bucket_hour_ms > win.endMs) continue;
     const sourceKey = normalizeUsageSource(b.source) + 'Usd';
-    sources[sourceKey] = roundUsd(sources[sourceKey] + usd);
+    sources[sourceKey].add(usd);
     const devId = String(b.device_id || 'unknown');
     if (devId !== ARCHIVED_DEVICE_ID && !retiredMemberDeviceIds.has(devId)) {
       const dev = deviceMap.get(devId) || {
         deviceId: devId,
         ...emptySourceTotals(),
-        totalUsd: 0,
-        tokens: 0,
+        totalUsd: new UsdSum(),
+        ...emptyTokenCounts(),
         steps: 0,
         lastUpdatedAt: 0,
       };
-      dev[sourceKey] = roundUsd(dev[sourceKey] + usd);
-      dev.totalUsd = roundUsd(dev.totalUsd + usd);
-      dev.tokens += tok;
+      dev[sourceKey].add(usd);
+      dev.totalUsd.add(usd);
+      addTokenCounts(dev, inp, out, cached);
       dev.steps += steps;
       dev.lastUpdatedAt = Math.max(dev.lastUpdatedAt, Number(b.updated_at) || b.bucket_hour_ms);
       deviceMap.set(devId, dev);
     }
 
-    periodUsd = roundUsd(periodUsd + usd);
-    periodInputUsd += parts.inputUsd;
-    periodOutputUsd += parts.outputUsd;
-    periodCacheReadUsd += parts.cacheReadUsd;
+    costs.add(parts, savedUsd);
     periodInputTokens += inp;
     periodOutputTokens += out;
     periodCacheReadTokens += cached;
     periodThinkingTokens += thinking;
-    periodCacheSavedUsd = roundUsd(periodCacheSavedUsd + savedUsd);
     periodTokens += tok;
     periodSteps += steps;
 
-    const prev = models.get(modName) || {
-      model: modName,
-      usd: 0,
-      tokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      thinkingTokens: 0,
-      steps: 0,
-      isEstimated: !isKnownModelRate(modName, detailRateOpts),
-      rate: parts.rate
-        ? {
-            input: parts.rate.input,
-            output: parts.rate.output,
-            cacheRead: parts.rate.cacheRead,
-            source: parts.rate.source,
-            quotaMultiplier: parts.rate.quotaMultiplier,
-            quotaMultiplierSource: parts.rate.quotaMultiplierSource,
-          }
-        : null,
-    };
-    prev.usd = roundUsd(prev.usd + usd);
-    prev.tokens += tok;
-    prev.inputTokens += inp;
-    prev.outputTokens += out;
-    prev.cacheReadTokens += cached;
-    prev.thinkingTokens += thinking;
-    prev.steps += steps;
-    models.set(modName, prev);
+    addModelUsage(models, modName, parts, inp, out, cached, thinking, steps);
   }
 
-  const modelBreakdown = Array.from(models.values())
-    .map((m) => ({
-      ...m,
-      sharePct: periodUsd > 0 ? Math.round((m.usd / periodUsd) * 1000) / 10 : 0,
-    }))
-    .sort((a, b) => b.usd - a.usd);
+  const periodUsd = costs.amount.total;
+  const modelBreakdown = finalizeModelBreakdown(models, periodUsd);
 
   const knownDeviceMap = new Map();
   for (const kd of allDevices.filter((d) => d.member_id === member.id && d.device_id !== ARCHIVED_DEVICE_ID)) {
@@ -1254,8 +1225,8 @@ export async function buildMemberDetailPayload(
       deviceMap.set(kd.device_id, {
         deviceId: kd.device_id,
         ...emptySourceTotals(),
-        totalUsd: 0,
-        tokens: 0,
+        totalUsd: new UsdSum(),
+        ...emptyTokenCounts(),
         steps: 0,
         lastUpdatedAt: Number(kd.last_seen_at) || 0,
       });
@@ -1268,6 +1239,8 @@ export async function buildMemberDetailPayload(
       const tag = formatShortDeviceTag(d.deviceId);
       return {
         ...d,
+        ...sourceAmounts(d),
+        totalUsd: d.totalUsd.total,
         deviceId: tag,
         deviceTag: tag,
         usageThroughAt: Number(meta?.through_at) || null,
@@ -1280,12 +1253,12 @@ export async function buildMemberDetailPayload(
         country: meta?.last_country || '',
         city: maskPublicIp ? '' : (meta?.last_city || ''),
         lastUpdatedAt: Math.max(Number(d.lastUpdatedAt) || 0, Number(meta?.last_seen_at) || 0),
-        sharePct: periodUsd > 0 ? roundPct((d.totalUsd / periodUsd) * 100) : 0,
+        sharePct: periodUsd > 0 ? roundPct((d.totalUsd.total / periodUsd) * 100) : 0,
       };
     })
     .sort((a, b) => b.totalUsd - a.totalUsd || b.lastUpdatedAt - a.lastUpdatedAt);
 
-  const daily7dList = Array.from(dailyMap.values());
+  const daily7dList = Array.from(dailyMap.values(), d => ({ ...d, usd: d.usd.total }));
   const daily7dTotalUsd = daily7dList.reduce((s, d) => s + (Number(d.usd) || 0), 0);
   for (const d of daily7dList) {
     d.sharePct = daily7dTotalUsd > 0 ? roundPct(((Number(d.usd) || 0) / daily7dTotalUsd) * 100) : 0;
@@ -1323,10 +1296,10 @@ export async function buildMemberDetailPayload(
     isAutoQuota: subDetailMember ? subDetailMember.isAutoQuota : qAlloc.isAutoQuota,
     poolTotalCredits,
     ...(subDetailMember ? { subscription: subDetailMember } : {}),
-    period: evaluateQuotaProgress({ usedUsd: periodUsd, totalUsd: groupPeriodUsd, ...evalCommon }),
-    today: evaluateQuotaProgress({ usedUsd: caps.dailyUsedUsd, totalUsd: groupTodayUsd, ...evalCommon }),
-    weekly: evaluateQuotaProgress({ usedUsd: caps.weeklyUsedUsd, totalUsd: groupWeeklyUsd, ...evalCommon }),
-    cycle: evaluateQuotaProgress({ usedUsd: caps.cycleUsedUsd, totalUsd: groupCycleUsd, ...evalCommon }),
+    period: evaluateQuotaProgress({ usedUsd: periodUsd, totalUsd: groupPeriod.total, ...evalCommon }),
+    today: evaluateQuotaProgress({ usedUsd: caps.dailyUsedUsd, totalUsd: groupToday.total, ...evalCommon }),
+    weekly: evaluateQuotaProgress({ usedUsd: caps.weeklyUsedUsd, totalUsd: groupWeekly.total, ...evalCommon }),
+    cycle: evaluateQuotaProgress({ usedUsd: caps.cycleUsedUsd, totalUsd: groupCycle.total, ...evalCommon }),
   };
 
   const cacheDenom = periodInputTokens + periodCacheReadTokens;
@@ -1369,6 +1342,7 @@ export async function buildMemberDetailPayload(
     role: member.role === 'manager' ? 'manager' : 'member',
     color: member.color || '#2383e2',
     period: win.period,
+    source: sourceFilter,
     presence: presenceState.presence,
     online: presenceState.online,
     accountBound: Boolean(member.expected_email_hash),
@@ -1390,17 +1364,14 @@ export async function buildMemberDetailPayload(
       cacheReadTokens: periodCacheReadTokens,
       thinkingTokens: periodThinkingTokens,
       thinkingShareOfOutPct: periodOutputTokens > 0 ? roundPct((periodThinkingTokens / periodOutputTokens) * 100) : 0,
-      inputUsd: roundUsd(periodInputUsd),
-      outputUsd: roundUsd(periodOutputUsd),
-      cacheReadUsd: roundUsd(periodCacheReadUsd),
+      ...costs.breakdown(),
       totalTokens: periodTokens,
       cacheHitPct,
-      cacheSavedUsd: periodCacheSavedUsd,
     },
     sources: sourceBreakdown(sources),
     quota,
     caps,
-    hourly: Array.from(hourlyMap.values()),
+    hourly: Array.from(hourlyMap.values(), h => ({ ...h, usd: h.usd.total })),
     daily7d: daily7dList,
     modelBreakdown,
     recentIntegrityEvents,
@@ -1418,6 +1389,7 @@ function csvCell(val) {
 }
 
 export function buildBoardCsv(board) {
+  const usd = new Intl.NumberFormat('en-US', { useGrouping: false, minimumFractionDigits: 4, maximumFractionDigits: 10 });
   const hasPlanSplit = Number(board.rules?.monthlyPlanCost || 0) > 0;
   const cur = board.rules?.monthlyPlanCurrency || 'USD';
   const header = [
@@ -1444,6 +1416,9 @@ export function buildBoardCsv(board) {
     'Orca USD',
     'T3 Code USD',
     'ACP USD',
+    'Uncached Input Tokens',
+    'Output Tokens',
+    'Cached Input Tokens',
   ];
   const lines = [header.map(csvCell).join(',')];
   for (const m of board.members || []) {
@@ -1460,21 +1435,24 @@ export function buildBoardCsv(board) {
         Number(m.quotaPct || 0).toFixed(1),
         m.quotaStatus === 'pending' || m.quotaUsedPct == null ? '' : Number(m.quotaUsedPct).toFixed(1),
         m.quotaStatus || 'ok',
-        Number(m.usedUsd || 0).toFixed(4),
+        usd.format(m.usedUsd || 0),
         Number(m.capUsd || 0).toFixed(2),
         Number(m.capPct || 0).toFixed(1),
         m.capStatus,
         m.usedTokens || 0,
         m.steps || 0,
-        Number(m.sources?.desktopUsd || 0).toFixed(4),
-        Number(m.sources?.cliUsd || 0).toFixed(4),
+        usd.format(m.sources?.desktopUsd || 0),
+        usd.format(m.sources?.cliUsd || 0),
         m.deviceCount || 0,
         modelsStr,
         Number(m.cacheHitPct || 0).toFixed(1),
         ...(hasPlanSplit ? [Number(m.estPlanSplit || 0).toFixed(2)] : []),
-        Number(m.sources?.orcaUsd || 0).toFixed(4),
-        Number(m.sources?.t3codeUsd || 0).toFixed(4),
-        Number(m.sources?.acpUsd || 0).toFixed(4),
+        usd.format(m.sources?.orcaUsd || 0),
+        usd.format(m.sources?.t3codeUsd || 0),
+        usd.format(m.sources?.acpUsd || 0),
+        m.inputTokens || 0,
+        m.outputTokens || 0,
+        m.cacheReadTokens || 0,
       ]
         .map(csvCell)
         .join(','),
