@@ -2676,16 +2676,6 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
   @media (max-width: 1240px) {
     .topbar { padding: 8px 16px; flex-wrap: wrap; }
   }
-  @media (min-width: 641px) and (max-width: 1199px) {
-    .table-wrap table { min-width: 0; }
-    .table-wrap th, .table-wrap tr.member-row td { padding-inline: 5px; }
-    .table-wrap th { white-space: normal; }
-    th.col-cap { width: 158px; }
-    th.col-model { width: 116px; }
-    th.col-share { width: 88px; }
-    .meter-box { min-width: 130px; }
-    .meter-pool-head { flex-wrap: wrap; }
-  }
   @media (max-width: 1039px) {
     html, body { height: auto; min-height: 100%; }
     body { overflow-x: hidden; overflow-y: auto; }
@@ -2763,25 +2753,22 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
     tr.member-row td.member-tokens {
       grid-column: 1 / -1;
       grid-row: 4;
-      display: grid;
-      grid-template-columns: auto 1fr;
-      align-items: baseline;
-      gap: 4px 8px;
     }
-    tr.member-row td.member-tokens .token-total { padding-left: 6px; }
-    tr.member-row td.member-tokens .token-total::after { content: " Tokens"; }
-    tr.member-row td.member-tokens .sub-cell { margin: 0 6px 0 0; justify-content: flex-end; }
-    tr.member-row td.member-tokens .token-split {
+    .member-token-card {
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: baseline;
+      gap: 6px 8px;
+      padding: 8px 10px;
+    }
+    .member-token-card .token-total::after { content: " Tokens"; }
+    tr.member-row td.member-tokens .sub-cell { justify-content: flex-end; }
+    .member-token-card .token-split {
       grid-column: 1 / -1;
       grid-row: 2;
-      text-align: center;
-      border-top: 1px solid var(--hairline);
-      padding-top: 5px;
+      row-gap: 4px;
+      font-size: 12px;
     }
-    tr.member-row td.member-tokens .token-split dt { justify-content: center; }
-    tr.member-row td.member-tokens .token-split dd { font-size: 12px; }
     tr.member-row td:nth-child(3),
-    tr.member-row td:nth-child(4),
     tr.member-row td:nth-child(5) {
       background: var(--canvas-soft) !important;
       border: 1px solid var(--hairline-soft);
@@ -2790,7 +2777,6 @@ export const STYLES_MODALS = `  /* Expanded Row 3-Col Sub-Pane */
       text-align: center;
     }
     tr.member-row.is-expanded td:nth-child(3),
-    tr.member-row.is-expanded td:nth-child(4),
     tr.member-row.is-expanded td:nth-child(5) {
       background: var(--surface-card) !important;
     }

@@ -32,14 +32,11 @@ function renderTokenSplit(row) {
   const total = Number(row.usedTokens ?? row.totalTokens) || 0;
   const exact = total.toLocaleString() + ' Tokens = ' + tokenSummary(row, true);
   const renderPart = ({ key, label, color }) =>
-    '<div><dt><span class="dot" style="background:' + color + '"></span>' + esc(t(label)) + '</dt>' +
+    '<div' + (key === 'outputTokens' ? ' class="token-split-output"' : '') + '>' +
+    '<dt><span class="dot" style="background:' + color + '"></span>' + esc(t(label)) + '</dt>' +
     '<dd class="mono">' + fmtTok(row[key]) + '</dd></div>';
-  const left = tokenParts.filter(({ key }) => key !== 'outputTokens');
-  const output = tokenParts.find(({ key }) => key === 'outputTokens');
   return '<dl class="token-split" title="' + esc(exact) + '&#10;' + esc(t('tokenSum')) + '">' +
-    '<div class="token-split-left">' + left.map(renderPart).join('') + '</div>' +
-    '<div class="token-split-output">' + renderPart(output) + '</div>' +
-    '</dl>';
+    tokenParts.map(renderPart).join('') + '</dl>';
 }
 
 function weeklyPendingText(pool, includeMembers = false) {
@@ -1103,7 +1100,7 @@ function renderMemberRows(d, opts) {
       ? '<span class="ntag ntag-over" title="' + esc(lang === 'zh' ? '近 7 天检测到 ' + m.integrityFlags7d + ' 条异常风险记录，点击该行展开查看具体说明' : m.integrityFlags7d + ' risk event(s) detected in the past 7 days — click row for details') + '">' + (lang === 'zh' ? '风险 ' : 'Risk ') + m.integrityFlags7d + '</span>'
       : '';
     const lockTag = renderMemberLockTag(m.lock);
-    // Only surface non-normal account states as loud pills on Row 1; verified accounts show a clean green check beside email on Row 2.
+    // Keep account warnings separate from identity and client version.
     const acctAlertTag = m.accountStatus === 'mismatch'
       ? '<span class="ntag ntag-warn" title="' + esc(lang === 'zh' ? '最近同步时 AGY 登录邮箱与绑定邮箱不匹配，期间用量不计入' : 'AGY email did not match at the last sync. Usage excluded.') + '">' + esc(t('acctMismatch')) + '</span>'
       : m.accountStatus === 'unknown'
@@ -1252,6 +1249,15 @@ function renderMemberRows(d, opts) {
       devTipLines.push(lang === 'zh' ? '仅检测到 1 台已登记设备，换设备后会变更新的设备尾号并提示' : '1 registered device; switching machines updates the device tag');
     }
     const devRowTip = devTipLines.join(' | ');
+    const newDeviceTag = m.isNewDevice
+      ? '<span class="ntag ntag-warn" title="' +
+          esc(lang === 'zh' ? '24 小时内检测到新的同步设备（' + (m.lastDeviceTag || '') + '）' : 'New sync device seen within 24h (' + (m.lastDeviceTag || '') + ')') +
+        '">' + (lang === 'zh' ? '新设备' : 'New dev') + '</span>'
+      : '';
+    const updateTag = m.updateDeviceCount
+      ? '<span class="ntag ntag-warn">' + esc(m.updateDeviceCount) + (lang === 'zh' ? ' 台设备需要更新' : (m.updateDeviceCount === 1 ? ' device needs updating' : ' devices need updating')) + '</span>'
+      : '';
+    const alerts = lockTag + statusTag + acctAlertTag + integrityTag + newDeviceTag + updateTag;
 
     const devRowParts = [];
     if (m.lastDeviceTag) {
@@ -1261,22 +1267,6 @@ function renderMemberRows(d, opts) {
       devRowParts.push('<span class="member-dev-plat mono">' + esc(m.lastPlatform) + '</span>');
     }
     if (m.lastClientCommitHash) devRowParts.push(renderCommitTag(m.lastClientCommitHash));
-    if (m.isNewDevice) {
-      devRowParts.push(
-        '<span class="ntag ntag-warn" title="' +
-          esc(lang === 'zh' ? '24 小时内检测到新的同步设备（' + (m.lastDeviceTag || '') + '）' : 'New sync device seen within 24h (' + (m.lastDeviceTag || '') + ')') +
-        '">' + (lang === 'zh' ? '新设备' : 'New dev') + '</span>',
-      );
-    }
-    const geoParts = [];
-    if (m.lastCountry) geoParts.push(m.lastCountry);
-    if (m.lastCity) geoParts.push(m.lastCity);
-    const geoLabel = geoParts.join(' · ');
-    if (m.lastMaskedIp && m.lastMaskedIp !== 'local') {
-      devRowParts.push('<span class="member-dev-net mono">' + esc(m.lastMaskedIp + (geoLabel ? ' (' + geoLabel + ')' : '')) + '</span>');
-    } else if (geoLabel) {
-      devRowParts.push('<span class="member-dev-net mono">' + esc(geoLabel) + '</span>');
-    }
     if ((m.deviceCount || 0) >= 1) {
       const isMultiDev = (m.deviceCount || 0) >= 2;
       devRowParts.push(
@@ -1284,6 +1274,12 @@ function renderMemberRows(d, opts) {
           esc(m.deviceCount + (lang === 'zh' ? ' 台' : ' dev')) +
         '</span>',
       );
+    }
+    const geoLabel = [m.lastCountry, m.lastCity].filter(Boolean).join(' · ');
+    if (m.lastMaskedIp && m.lastMaskedIp !== 'local') {
+      devRowParts.push('<span class="member-dev-net mono">' + esc(m.lastMaskedIp + (geoLabel ? ' (' + geoLabel + ')' : '')) + '</span>');
+    } else if (geoLabel) {
+      devRowParts.push('<span class="member-dev-net mono">' + esc(geoLabel) + '</span>');
     }
     const devRowHtml = devRowParts.length
       ? '<div class="member-dev-row">' + devRowParts.join('') + '</div>'
@@ -1315,24 +1311,25 @@ function renderMemberRows(d, opts) {
     const statusSubChunk = isZeroNeverSynced
       ? '<span class="meta-chunk" title="' + esc(lang === 'zh' ? '该成员未分配 Antigravity 额度（0%），未接入客户端时不阻断周池校准；接入后自动纳入离线与误用监测' : 'Assigned 0% Antigravity share; excluded from coverage while unconnected, and automatically monitored once connected') + '"><span class="live-dot idle"></span><span>' + esc(lang === 'zh' ? '0% · 未接入同步端' : '0% · Not connected') + '</span></span>'
       : '<span class="meta-chunk" title="' + esc(presenceTip) + '"><span class="live-dot ' + dotCls + '"></span><span>' + esc(presenceLbl) + ' ' + esc(fmtAgo(m.lastSeenAt)) + '</span></span>';
+    const memberLabel = '<span class="member-label"><span class="dot" style="background:' + esc(m.color) + '"></span><span class="member-name">' + esc(m.name) + '</span></span>';
     let rowHtml = '<tr class="member-row' + (isMe ? ' is-me' : '') + (isExpanded ? ' is-expanded' : '') + '" data-member-id="' + esc(m.id) + '">' +
       '<td data-label="' + esc(t('colMember')) + '"><div class="member-cell">' +
         '<span class="toggle-tri' + (isExpanded ? ' open' : '') + '">' + triSvg + '</span>' +
         '<div class="member-info">' +
-          '<div class="member-name-row"><span class="dot" style="background:' + esc(m.color) + '"></span><span class="member-name">' + esc(m.name) + '</span>' + roleTag + meTag + clientVerTag + lockTag + statusTag + acctAlertTag + integrityTag + '</div>' +
+          '<div class="member-name-row">' + memberLabel + roleTag + meTag + clientVerTag + '</div>' +
+          (alerts ? '<div class="member-alerts">' + alerts + '</div>' : '') +
           '<div class="member-sub">' + statusSubChunk + emailRowItem + '</div>' +
-          (m.updateDeviceCount ? '<span class="ntag ntag-warn">' + m.updateDeviceCount + (lang === 'zh' ? ' 台设备需要更新' : (m.updateDeviceCount === 1 ? ' device needs updating' : ' devices need updating')) + '</span>' : '') +
           devRowHtml +
         '</div>' +
       '</div></td>' +
       '<td data-label="' + esc(t('colCap')) + '"><div class="meter-box" data-meter-mid="' + esc(m.id) + '">' + meterBoxInner + '</div></td>' +
       '<td class="c" data-label="' + esc(t('colUsd')) + '"><div class="spend-cell mono" title="' + esc(shareCellTip) + '">' + fmtPct(m.sharePct, m.usedUsd) + '</div><div class="sub-cell mono">' + subParts.map((p) => '<span class="nw">' + esc(p) + '</span>').join('') + '</div></td>' +
-      '<td class="c member-tokens" data-label="' + esc(t('colTokens')) + '">' +
+      '<td class="c member-tokens" data-label="' + esc(t('colTokens')) + '"><div class="member-token-card">' +
         '<div class="token-total mono" title="' + esc(t('tokenSum')) + '">' + fmtTok(m.usedTokens) + '</div>' +
         renderTokenSplit(m) +
         '<div class="sub-cell mono"><span class="nw">' + (m.steps || 0) + (lang === 'zh' ? ' 轮' : ' steps') + '</span>' +
           (m.inputTokens || m.cacheReadTokens ? '<span class="nw" title="' + esc(t('tokenHitRate')) + '">' + (m.cacheHitPct || 0) + '% ' + (lang === 'zh' ? '命中' : 'hit') + '</span>' : '') +
-        '</div></td>' +
+        '</div></div></td>' +
       '<td class="c" data-label="' + esc(t('colMix')) + '"><div class="model-cell-main">' + primaryModel + '</div><div class="sub-cell mono">' + esc(clientSub) + '</div></td>' +
     '</tr>';
     if (isExpanded) {

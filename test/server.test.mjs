@@ -799,24 +799,62 @@ test('only the API card shows the reference total, with the two most expensive m
   assert.match(nodes.kpiCacheSub.innerHTML, /No usage/);
 });
 
-test('member list and model mix display exactly three token parts, including zero values, in both languages', async () => {
+async function createMemberTableView(board) {
   const { renderScriptCore } = await import('../packages/server-core/src/ui/script-core.mjs');
   const { SCRIPT_BOARD } = await import('../packages/server-core/src/ui/script-board.mjs');
   const nodes = { memberRows: {}, modelList: {}, tokenMixBar: {} };
-  const counts = { inputTokens: 0, outputTokens: 12_345, cacheReadTokens: 2_400_000, thinkingTokens: 6_000 };
   const ui = vm.createContext({
-    URLSearchParams, location: {}, navigator: { language: 'zh' }, localStorage: { getItem: () => '' },
+    board, URLSearchParams, location: {}, navigator: { language: 'zh' }, localStorage: { getItem: () => '' },
     document: { documentElement: { dataset: {} }, getElementById: id => nodes[id] || null,
       querySelectorAll: () => [], addEventListener() {} },
-    board: { tokensBreakdown: { ...counts, totalTokens: 2_412_345 },
-      members: [{ id: 'm', name: 'Demo', ...counts, usedTokens: 2_412_345, steps: 5 }] },
   });
   vm.runInContext(renderScriptCore() + '\n' + SCRIPT_BOARD, ui);
+  return { ui, nodes };
+}
+
+test('member rows group warnings separately from identity, account and device details', async () => {
+  const hash = 'a'.repeat(40);
+  const member = {
+    id: 'm', name: 'Alex <Demo>', role: 'manager', lastClientKind: 'cli', lastClientVersion: '0.7.24',
+    emailHint: 'a***@example.test', accountStatus: 'mismatch', lock: { locked: true, source: 'manual' },
+    quotaStatus: 'over', integrityFlags7d: 12, isNewDevice: true, updateDeviceCount: 2,
+    lastDeviceTag: '#1234', lastPlatform: 'macOS', lastClientCommitHash: hash, deviceCount: 3,
+    lastMaskedIp: '192.0.*.*', lastCountry: 'CN', lastCity: 'A & B',
+  };
+  const { ui, nodes } = await createMemberTableView({ members: [member] });
+  vm.runInContext("myMemberId = 'm'; renderMemberRows(board)", ui);
+  const html = nodes.memberRows.innerHTML;
+  const group = cls => html.split('<div class="' + cls + '">')[1]?.split('</div>')[0];
+  const name = group('member-name-row');
+  assert.match(name, /Alex &lt;Demo&gt;.*主号.*我.*CLI v0\.7\.24/);
+  assert.doesNotMatch(name, /ntag-warn|ntag-over|commit-hash/);
+  assert.match(group('member-alerts'), /已手动锁.*超出份额.*非家庭组号.*风险 12.*新设备.*2 台设备需要更新/);
+  assert.ok(group('member-sub').includes(member.emailHint));
+  const device = group('member-dev-row');
+  assert.ok(device.includes('data-commit-hash="' + hash + '"'));
+  assert.match(device, /#1234.*macOS.*3 台.*192\.0\.\*\.\*.*CN · A &amp; B/);
+
+  ui.board.members = [{ id: 'm', name: 'Alex', accountStatus: 'verified', emailHint: member.emailHint }];
+  vm.runInContext('renderMemberRows(board)', ui);
+  assert.doesNotMatch(nodes.memberRows.innerHTML, /member-alerts|member-dev-row/);
+  assert.match(nodes.memberRows.innerHTML, /acct-check-ico/);
+});
+
+test('member list and model mix display exactly three token parts, including zero values, in both languages', async () => {
+  const counts = { inputTokens: 0, outputTokens: 12_345, cacheReadTokens: 2_400_000, thinkingTokens: 6_000 };
+  const { ui, nodes } = await createMemberTableView({
+    tokensBreakdown: { ...counts, totalTokens: 2_412_345 },
+    members: [{ id: 'm', name: 'Demo', ...counts, usedTokens: 2_412_345, steps: 5 }],
+  });
   for (const [locale, labels] of [['zh', ['未缓存输入', '缓存命中输入', '输出']], ['en', ['New input', 'Cached input', 'Output']]]) {
     ui.locale = locale;
     vm.runInContext('lang = locale; renderMemberRows(board); renderModelBreakdown(board);', ui);
-    for (const node of [nodes.memberRows, nodes.tokenMixBar]) {
-      const pairs = [...node.innerHTML.matchAll(/<\/span>([^<]+)<\/dt><dd class="mono">([^<]+)<\/dd>/g)];
+    const card = nodes.memberRows.innerHTML.split('<div class="member-token-card">')[1]?.split('</td>')[0];
+    assert.match(card, /class="token-total mono"[^>]*>2\.41M<\/div>/);
+    assert.match(card, /class="sub-cell mono".*5 (轮|steps)/);
+    assert.doesNotMatch(nodes.tokenMixBar.innerHTML, /member-token-card/);
+    for (const html of [card, nodes.tokenMixBar.innerHTML]) {
+      const pairs = [...html.matchAll(/<\/span>([^<]+)<\/dt><dd class="mono">([^<]+)<\/dd>/g)];
       assert.deepEqual(pairs.map(m => m[1]), labels);
       assert.deepEqual(pairs.map(m => m[2]), ['0', '2.40M', '12.3k']);
     }
@@ -2299,7 +2337,7 @@ test('dashboard UI renders valid inline script, defined CSS tokens, and no unnec
   assert.match(html, /\.d7-avg-line\s*\{/, 'member detail 7d trend should include average reference line');
   assert.match(html, /\.d7-readout\s*\{/, 'member detail 7d trend should include interactive day readout bar');
   assert.match(scriptMatch[1], /pinnedD7ByMember/, 'member detail 7d trend should preserve clicked day selection across refreshes');
-  assert.match(html, /\.member-dev-row\s*\{/, 'member left cell should render device/version/IP on a dedicated 3rd row');
+  assert.match(html, /\.member-dev-row\s*\{/, 'device and network details should have their own row');
   assert.match(html, /\.dev-tag-chip\s*\{/, 'member left cell should render short device fingerprint chip');
   assert.match(html, /\.dev-cnt-chip\s*\{/, 'member left cell should render registered device count chip');
   assert.match(scriptMatch[1], /member-name-row[\s\S]{0,220}clientVerTag/, 'client version badge should appear on row 1 alongside member name');
