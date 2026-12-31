@@ -12,6 +12,7 @@ import { readClientMemberships, resolveMembershipStateDir, stageLocalTurnSnapsho
 
 export const REPORT_INTERVAL_MS = 5 * 60 * 1000;
 export const QUOTA_CHANGE_THRESHOLD = 0.01;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 function stateRoot(home = homedir()) {
   return join(home, '.config', 'agy-family');
@@ -76,16 +77,59 @@ export function showLocalQuotaReminder({
   return false;
 }
 
-function estimateLocalTotals(buckets = []) {
+function estimateLocalTotals(buckets = [], { fromAt = 0 } = {}) {
   const usd = new UsdSum();
   let steps = 0;
   let tokens = 0;
   for (const bucket of buckets) {
+    if (fromAt > 0 && Number(bucket?.hourMs) < fromAt) continue;
     usd.add(Math.max(0, Number(bucket?.estUsd) || 0));
     steps += Math.max(0, Number(bucket?.steps) || 0);
     tokens += Math.max(0, Number(bucket?.inputTokens) || 0) + Math.max(0, Number(bucket?.outputTokens) || 0) + Math.max(0, Number(bucket?.cacheReadTokens) || 0);
   }
   return { usd: usd.total, steps, tokens };
+}
+
+function resetTimestamp(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function memberQuotaResetAt(member) {
+  return resetTimestamp(member?.resetAt) || resetTimestamp(member?.lock?.until);
+}
+
+function payloadQuotaResetAt(payload, member) {
+  const pool = member?.limitingQuotaPool === 'thirdParty' ? '3p-weekly' : 'gemini-weekly';
+  const bucket = payload?.subscriptionQuota?.buckets?.[pool];
+  return resetTimestamp(bucket?.resetTime || bucket?.resetTs);
+}
+
+function resolveQuotaResetAt(member, payload, now = Date.now()) {
+  const memberAt = memberQuotaResetAt(member);
+  const payloadAt = payloadQuotaResetAt(payload, member);
+  // Prefer the server result while it is current. A fresh local AGY reading
+  // can replace it only when the last server result still points at a reset
+  // that has already passed.
+  if (memberAt > now) return memberAt;
+  if (payloadAt > now) return payloadAt;
+  return memberAt || payloadAt;
+}
+
+function currentQuotaCycleStartAt(member, now = Date.now()) {
+  const resetAt = memberQuotaResetAt(member);
+  if (!resetAt) return 0;
+  if (resetAt > now) return Math.max(0, resetAt - WEEK_MS);
+  // The server result can still contain the previous cycle after AGY has
+  // crossed the official reset. Advance that boundary by whole weekly windows
+  // so old buckets never re-enter the local total while a fresh quota reading
+  // is still pending.
+  const elapsedWeeks = Math.floor((now - resetAt) / WEEK_MS);
+  return resetAt + elapsedWeeks * WEEK_MS;
 }
 
 function reportFingerprint(payload, totals) {
@@ -116,19 +160,27 @@ function quotaReminderText(result, totals) {
       ? `个人限额已用 ${member.quotaUsedPct}%（分配比例 ${quota}%）`
       : `分配比例 ${quota}%`;
   const alert = status === 'over' ? '已超额' : '接近上限';
-  return `${name} ${pool}${alert}，${progress}。本机累计约 $${localUsd}。`;
+  return `${name} ${pool}${alert}，${progress}。本周期本机约 $${localUsd}。`;
 }
 
-export function maybeShowQuotaReminder({ home = homedir(), cfg, result = null, totals = null, now = Date.now(), platform = process.platform, notify = showLocalQuotaReminder } = {}) {
+export function maybeShowQuotaReminder({ home = homedir(), cfg, result = null, totals = null, quotaResetAt = 0, now = Date.now(), platform = process.platform, notify = showLocalQuotaReminder } = {}) {
   if (!cfg?.url || !result?.member) return { notified: false, reason: 'no-result' };
   const status = String(result.member.quotaStatus || '').toLowerCase();
   const reminderFile = localReminderPath(home, cfg);
   const prev = readJsonSafe(reminderFile) || {};
+  const memberResetAt = memberQuotaResetAt(result.member);
+  const resetAt = memberResetAt || resetTimestamp(quotaResetAt);
+  if (['warn', 'over'].includes(status) && memberResetAt > 0 && memberResetAt <= now) {
+    if (prev.status !== 'ok' || prev.resetAt !== resetAt) {
+      writeJsonAtomic(reminderFile, { status: 'ok', resetAt, clearedAt: now }, 0o600);
+    }
+    return { notified: false, reason: 'quota-reset' };
+  }
   if (!['warn', 'over'].includes(status)) {
     if (prev.status) writeJsonAtomic(reminderFile, { status: 'ok', clearedAt: now }, 0o600);
     return { notified: false, reason: 'within-quota' };
   }
-  const key = [status, result.member.resetAt || result.member.lock?.until || '', result.member.limitingQuotaPool || ''].join('|');
+  const key = [status, resetAt || '', result.member.limitingQuotaPool || ''].join('|');
   if (prev.key === key && now - Number(prev.notifiedAt || 0) < 6 * 60 * 60 * 1000) return { notified: false, reason: 'deduped' };
   const sent = Boolean(notify({ title: 'AGY 家庭组额度提醒', message: quotaReminderText(result, totals), platform }));
   writeJsonAtomic(reminderFile, { key, status, notifiedAt: now, sent }, 0o600);
@@ -166,12 +218,15 @@ export async function runLocalQuotaStats({ home = homedir(), cfg, now = Date.now
   });
   if (result.scan?.nextCache && result.scan.cacheDirty !== false) writeJsonAtomic(join(stateDir, 'scan-cache.json'), result.scan.nextCache, 0o600);
   const pendingBuckets = await stageLocalTurnSnapshot({ home, cfg, ...result });
-  const totals = estimateLocalTotals(result.payload.buckets);
+  const previousResult = readLastResult(home, cfg);
+  const cycleResetAt = resolveQuotaResetAt(previousResult?.member, result.payload, now);
+  const cycleStartAt = currentQuotaCycleStartAt({ resetAt: cycleResetAt }, now);
+  const totals = estimateLocalTotals(result.payload.buckets, { fromAt: cycleStartAt });
   const fingerprint = reportFingerprint(result.payload, totals);
   const changed = previous?.fingerprint !== fingerprint;
   const stats = { version: 1, updatedAt: now, changed, pendingBuckets, accountStatus: result.stats.accountStatus, bucketCount: result.payload.buckets.length, ...totals, fingerprint };
   writeJsonAtomic(localStatsPath(home, cfg), stats, 0o600);
-  if (notify && result.stats.accountStatus === 'verified') maybeShowQuotaReminder({ home, cfg, result: readLastResult(home, cfg), totals, now, platform });
+  if (notify && result.stats.accountStatus === 'verified') maybeShowQuotaReminder({ home, cfg, result: previousResult, totals, quotaResetAt: cycleResetAt, now, platform });
   return { skipped: '', stats, payload: result.payload, scan: result.scan };
 }
 

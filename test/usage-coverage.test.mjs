@@ -146,6 +146,76 @@ test('two members: an offline final turn within the interval is recovered, count
   assert.equal((await alerts()).length, 1);
 });
 
+test('local reminder totals start at the current weekly reset cycle', async (t) => {
+  const home = profile(t);
+  const now = Date.UTC(2026, 8, 10, 12, 10);
+  const cfg = {
+    url: origin,
+    token: 'member-token',
+    memberId: 'member-a',
+    deviceId: 'device-a',
+    expectedEmailHash: hashEmailSha256('alice@example.org'),
+  };
+  writeFileSync(accountWindowsPath(home), JSON.stringify({
+    windows: [{ from: now - 30 * 86_400_000, status: 'observed', emailHash: cfg.expectedEmailHash }],
+  }));
+  const stateDir = clientConfigDir(home);
+  writeFileSync(join(stateDir, 'client.json'), JSON.stringify(cfg));
+  writeFileSync(join(stateDir, 'last-result.json'), JSON.stringify({
+    member: { quotaStatus: 'over', quotaUsedPct: 140, quotaPct: 20, resetAt: now + 5 * 86_400_000, limitingQuotaPool: 'gemini' },
+  }));
+  const conversations = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const local = new DatabaseSync(join(conversations, 'cycle.db'));
+  t.after(() => local.close());
+  local.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB)');
+  const insert = (tsMs, input) => local.prepare('INSERT INTO steps VALUES (15, 3, ?)').run(makeStepMetadata({
+    tsMs, modelEnum: 1535, input, output: 0, cacheRead: 0, thinking: 0,
+  }));
+  insert(now - 8 * 86_400_000, 8_000); // previous weekly cycle
+  insert(now - 1 * 86_400_000, 1_000); // current weekly cycle
+
+  const localStats = await runLocalQuotaStats({ home, cfg, now, notify: false });
+  assert.equal(localStats.stats.steps, 1);
+  assert.equal(localStats.stats.tokens, 1_000);
+});
+
+test('stale server reset advances to the current weekly cycle before fresh quota is available', async (t) => {
+  const home = profile(t);
+  const now = Date.UTC(2026, 8, 10, 12, 10);
+  const cfg = {
+    url: origin,
+    token: 'member-token',
+    memberId: 'member-a',
+    deviceId: 'device-a',
+    expectedEmailHash: hashEmailSha256('alice@example.org'),
+  };
+  writeFileSync(accountWindowsPath(home), JSON.stringify({
+    windows: [{ from: now - 30 * 86_400_000, status: 'observed', emailHash: cfg.expectedEmailHash }],
+  }));
+  const stateDir = clientConfigDir(home);
+  writeFileSync(join(stateDir, 'client.json'), JSON.stringify(cfg));
+  // This is the previous weekly reset. The next AGY reading has not been
+  // cached yet, so the local scanner must still use this as the cycle boundary.
+  writeFileSync(join(stateDir, 'last-result.json'), JSON.stringify({
+    member: { quotaStatus: 'over', quotaUsedPct: 140, quotaPct: 20, resetAt: now - 2 * 86_400_000, limitingQuotaPool: 'gemini' },
+  }));
+  const conversations = join(home, '.gemini', 'antigravity-cli', 'conversations');
+  mkdirSync(conversations, { recursive: true });
+  const local = new DatabaseSync(join(conversations, 'cycle.db'));
+  t.after(() => local.close());
+  local.exec('CREATE TABLE steps (step_type INTEGER, status INTEGER, metadata BLOB)');
+  const insert = (tsMs, input) => local.prepare('INSERT INTO steps VALUES (15, 3, ?)').run(makeStepMetadata({
+    tsMs, modelEnum: 1535, input, output: 0, cacheRead: 0, thinking: 0,
+  }));
+  insert(now - 9 * 86_400_000, 9_000); // before the previous reset
+  insert(now - 1 * 86_400_000, 1_500); // current weekly cycle
+
+  const localStats = await runLocalQuotaStats({ home, cfg, now, notify: false });
+  assert.equal(localStats.stats.steps, 1);
+  assert.equal(localStats.stats.tokens, 1_500);
+});
+
 test('failed reads, restricted scans, and changed but unreadable cached DBs cannot establish coverage', async (t) => {
   const home = profile(t);
   const dir = join(home, 'conversations');

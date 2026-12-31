@@ -47,6 +47,59 @@ test('local reminders distinguish a personal weekly limit from the share of repo
   assert.doesNotMatch(messages[1], /120%|周池/);
 });
 
+test('local reminders clear stale over-quota results after the official weekly reset', t => {
+  const home = mkdtempSync(join(os.tmpdir(), 'agy-family-reminder-reset-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const now = Date.now();
+  const messages = [];
+  const cfg = { url: 'https://fixture.test' };
+  const stale = {
+    member: {
+      name: 'Alice',
+      quotaMode: 'subscription',
+      quotaPct: 20,
+      quotaStatus: 'over',
+      quotaUsedPct: 148,
+      limitingQuotaPool: 'gemini',
+      resetAt: now - 1,
+    },
+  };
+  const cleared = maybeShowQuotaReminder({
+    home, cfg, result: stale, totals: { usd: 999 }, now,
+    notify: ({ message }) => messages.push(message),
+  });
+  assert.deepEqual(cleared, { notified: false, reason: 'quota-reset' });
+  assert.deepEqual(messages, []);
+  assert.equal(readJsonSafe(join(home, '.config/agy-family/local-reminder.json')).status, 'ok');
+
+  const staleWithFreshLocalQuota = maybeShowQuotaReminder({
+    home, cfg, result: stale, totals: { usd: 999 }, quotaResetAt: now + 120_000, now,
+    notify: ({ message }) => messages.push(message),
+  });
+  assert.deepEqual(staleWithFreshLocalQuota, { notified: false, reason: 'quota-reset' });
+  assert.deepEqual(messages, []);
+
+  const active = {
+    ...stale,
+    member: { ...stale.member, resetAt: now + 60_000 },
+  };
+  const notified = maybeShowQuotaReminder({
+    home, cfg, result: active, totals: { usd: 12.34 }, now,
+    notify: ({ message }) => messages.push(message),
+  });
+  assert.equal(notified.notified, true);
+  assert.match(messages[0], /本周期本机约 \$12\.34/);
+
+  const noResetInServerResult = { member: { ...stale.member } };
+  delete noResetInServerResult.member.resetAt;
+  const fromLocalUsage = maybeShowQuotaReminder({
+    home, cfg, result: noResetInServerResult, totals: { usd: 3.21 }, quotaResetAt: now + 120_000, now,
+    notify: ({ message }) => messages.push(message),
+  });
+  assert.equal(fromLocalUsage.notified, true);
+  assert.match(messages[1], /本周期本机约 \$3\.21/);
+});
+
 test('Hook report waits five minutes and keeps one last-report timestamp', async () => {
   const home = mkdtempSync(join(os.tmpdir(), 'agy-family-hook-report-'));
   const calls = [];
