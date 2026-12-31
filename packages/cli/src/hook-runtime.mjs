@@ -71,6 +71,20 @@ export function showLocalQuotaReminder({
       child.unref?.();
       return true;
     }
+    if (platform === 'linux') {
+      // Ubuntu/GNOME and most Linux desktop environments expose the standard
+      // D-Bus notification service through libnotify's notify-send command.
+      // Keep the title and body as separate argv values so shell quoting is
+      // never involved. The hook inherits the user's desktop D-Bus session.
+      const child = spawnFn('notify-send', [
+        '--app-name=agy-family',
+        '--urgency=normal',
+        cleanTitle,
+        cleanMessage,
+      ], { detached: true, stdio: 'ignore' });
+      child.unref?.();
+      return true;
+    }
   } catch {
     return false;
   }

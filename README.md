@@ -13,7 +13,7 @@
 - **Token 统计**　看板总览、成员列表和 CSV 均按 `未缓存输入 + 输出 + 缓存命中输入` 拆分，思考已含在输出中。命中率为缓存命中输入占全部输入的比例。CSV 保留精确整数。
 - **API 估值**　按具体型号的当前参考价计算未缓存输入、缓存命中输入和输出费用。Flash 与 Lite 分开计价，Preview 可沿用基础型号价格。先汇总所有小时，再将美元总额、前两名模型和其余模型合计分别四舍五入到美分。
 - **Token 速度**　按 `(未缓存输入 + 输出) ÷ 秒数` 估算，优先用本小时，缺少数据时取此前 6 个完整小时。
-- **超额处理**　默认仅提醒，macOS 用系统通知，Windows 用消息框。开启自动锁后，PreInvocation 只读取本地核验与锁定缓存，管理员默认豁免。单池超额时可明确选择另一池。
+- **超额处理**　默认仅提醒，macOS 用系统通知，Ubuntu/Linux 桌面用 `notify-send`，Windows 用消息框。Ubuntu 需要安装 `libnotify-bin` 并在桌面会话中运行。开启自动锁后，PreInvocation 只读取本地核验与锁定缓存，管理员默认豁免。单池超额时可明确选择另一池。
 
 ## 安装与加入
 
@@ -92,6 +92,7 @@ agy-family hook status
 | 更新提示未提交、分叉或未关联 Git | 在 agy-family 源码目录用 `git status -sb` 检查分支与改动。处理后重试 `agy-family sync --update`。未关联源码时先执行 `npm link`。 |
 | 提交号没显示或网页还是旧版 | 成员更新 CLI 并同步，管理员重新部署原看板。用 `agy-family audit` 核对 `client.commitHash`。 |
 | macOS 没有提醒 | 检查系统设置里的通知权限和专注模式。Windows 使用消息框。 |
+| Ubuntu 没有提醒 | 安装 `sudo apt install libnotify-bin`，确认在图形桌面会话中运行，并检查 `notify-send "测试"` 是否能弹出通知。SSH、纯终端或没有 D-Bus 会话时无法弹桌面通知。 |
 | 仍无法同步 | 运行 `agy-family doctor --offline` 检查本地状态，`agy-family status` 检查看板连接。 |
 
 ## 隐私与外部请求

@@ -8,6 +8,7 @@ import {
   maybeShowQuotaReminder,
   REPORT_INTERVAL_MS,
   runStopHookLocal,
+  showLocalQuotaReminder,
   triggerHookReport,
 } from '../packages/cli/src/hook-runtime.mjs';
 import { spawnSync } from 'node:child_process';
@@ -45,6 +46,42 @@ test('local reminders distinguish a personal weekly limit from the share of repo
   assert.equal(remind({ quotaMode: 'relative', quotaStatus: 'warn', sharePct: 24, quotaUsedPct: 120 }).notified, true);
   assert.match(messages[1], /费用占比为 24%，超过分配目标 20%/);
   assert.doesNotMatch(messages[1], /120%|周池/);
+});
+
+test('Ubuntu reminders use notify-send through the desktop session', t => {
+  const home = mkdtempSync(join(os.tmpdir(), 'agy-family-ubuntu-reminder-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const calls = [];
+  const sent = maybeShowQuotaReminder({
+    home,
+    cfg: { url: 'https://fixture.test' },
+    result: { member: { name: 'Alice', quotaStatus: 'over', quotaPct: 20, quotaUsedPct: 105 } },
+    now: Date.now(),
+    platform: 'linux',
+    notify: ({ title, message, platform }) => {
+      calls.push({ title, message, platform });
+      return true;
+    },
+  });
+  // maybeShowQuotaReminder's notification callback is intentionally isolated
+  // here. The lower-level command shape is covered by showLocalQuotaReminder.
+  assert.equal(sent.notified, true);
+  assert.equal(calls[0].platform, 'linux');
+
+  const spawned = [];
+  assert.equal(showLocalQuotaReminder({
+    platform: 'linux',
+    title: '额度提醒',
+    message: '已超额 20%',
+    spawnFn: (...args) => {
+      spawned.push(args);
+      return { unref() {} };
+    },
+  }), true);
+  assert.deepEqual(spawned[0].slice(0, 2), [
+    'notify-send',
+    ['--app-name=agy-family', '--urgency=normal', '额度提醒', '已超额 20%'],
+  ]);
 });
 
 test('local reminders clear stale over-quota results after the official weekly reset', t => {

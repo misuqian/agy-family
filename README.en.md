@@ -18,7 +18,7 @@
 - Merges consecutive local account windows and keeps account logs locally.
 - Counts only the bound family account. Personal, signed-out, and failed-check windows are excluded.
 - Lets an administrator set the family statistics start time in UTC+8. The server stores Unix milliseconds and historical usage is recalculated after changes.
-- Uses local system notifications for quota warnings. PreInvocation can stop a request only when a cached server lock is active.
+- Uses local system notifications for quota warnings. macOS uses system notifications, Ubuntu/Linux desktops use `notify-send`, and Windows uses a message box. Ubuntu requires `libnotify-bin` and a desktop session. PreInvocation can stop a request only when a cached server lock is active.
 
 ## AGY command boundary
 
